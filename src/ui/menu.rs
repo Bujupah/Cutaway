@@ -51,6 +51,8 @@ impl Default for Era1 { fn default() -> Self { Self(Era::Curator) } }
 #[derive(Resource, Default)] struct Backdrop(Option<bool>);
 
 pub fn plugin(app: &mut App) {
+    #[cfg(target_os = "ios")]
+    app.add_systems(Last, save_on_suspend);
     // For screenshots of the other pages.
     let page = if cfg!(debug_assertions) { match std::env::var("CUTAWAY_PAGE").as_deref() { Ok("solo") => Page::Solo, Ok("host") => Page::Host, Ok("lobby") => Page::Lobby, Ok("join") => Page::Join, _ => Page::Main } } else { Page::Main };
     app.insert_resource(Menu { page, ..default() }).init_resource::<Backdrop>()
@@ -105,7 +107,7 @@ fn menu_ui(mut commands: Commands, state: Res<State<AppState>>, ov: Res<Overlay>
         if !m.built.is_empty() { m.built.clear(); }
         return;
     }
-    let big = set.text_scale > 1.3;
+    let big = set.text_scale > 1.3 || cfg!(target_os = "ios");
     let key = format!("{:?} {:?} {:?} {big}", m.page, m.era, *status);
     if key == m.built { return; }
     for e in &q { commands.entity(e).despawn(); }
@@ -204,10 +206,12 @@ impl Page_<'_> {
             self.button(p, "Continue", Do::Continue);
             p.spawn((text(format!("{}, {}", chapter_name(s.game.chapter), if s.online { "hosted online" } else { "solo" }), 0.75, MUTED), Node { align_self: AlignSelf::Center, margin: UiRect::bottom(rem(0.2)), flex_shrink: 0.0, ..default() }));
         }
-        self.pair(p, &[("New solo game", Do::Page(Page::Solo)), ("Host online game", Do::Page(Page::Host)), ("Join online game", Do::Page(Page::Join)), ("Settings", Do::Open(Show::Settings)), ("Credits", Do::Open(Show::Credits)), ("Quit", Do::Quit)]);
+        self.pair(p, &[("New solo game", Do::Page(Page::Solo)), ("Host online game", Do::Page(Page::Host)), ("Join online game", Do::Page(Page::Join)), ("Settings", Do::Open(Show::Settings)), ("Credits", Do::Open(Show::Credits)), #[cfg(not(target_os = "ios"))] ("Quit", Do::Quit)]);
     }
     fn solo(&mut self, p: P) {
-        self.heading(p, "New solo game", format!("You play both of them. {} swaps eras whenever you like.", key_name(key_for(Act::SwapEra, &self.set.bindings))));
+        self.heading(p, "New solo game", if cfg!(target_os = "ios") {
+            "Tap the hourglass to swap eras.".into()
+        } else { format!("You play both of them. {} swaps eras whenever you like.", key_name(key_for(Act::SwapEra, &self.set.bindings))) });
         self.button(p, "Begin", Do::Begin);
         self.note(p, "Start as", PAPER);
         self.era_choice(p);
@@ -286,6 +290,7 @@ fn pause_ui(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>
         let guest = s.mode == Mode::Join && !s.owner;
         let leave = if guest { "Leave game" } else { "Save and quit to menu" };
         for (l, d) in [("Resume", Do::Resume), ("Clue journal", Do::Open(Show::Journal)), ("Settings", Do::Open(Show::Settings)), (leave, Do::Leave), (if guest { "Quit" } else { "Save and quit" }, Do::Quit)] {
+            if cfg!(target_os = "ios") && d == Do::Quit { continue; }
             let mut b = p.spawn((theme::button(l), d));
             b.entry::<Node>().and_modify(|mut n| n.flex_shrink = 0.0);
             first.get_or_insert(b.id());
@@ -420,7 +425,7 @@ pub struct Save { version: u32, pub era: Era, /// hosted game: Continue opens th
 /// Per-user folder for save files; None when the environment does not say.
 fn data_dir() -> Option<PathBuf> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
-    if cfg!(target_os = "macos") { Some(var("HOME")?.join("Library/Application Support/Cutaway")) }
+    if cfg!(any(target_os = "macos", target_os = "ios")) { Some(var("HOME")?.join("Library/Application Support/Cutaway")) }
     else if cfg!(target_os = "windows") { Some(var("APPDATA")?.join("Cutaway")) }
     else { Some(var("XDG_DATA_HOME").or_else(|| Some(var("HOME")?.join(".local/share")))?.join("cutaway")) }
 }
@@ -443,6 +448,12 @@ fn load(dir: &Path) -> Option<Save> {
             let _ = std::fs::rename(&path, dir.join("save.json.bad"));
             None
         }
+    }
+}
+#[cfg(target_os = "ios")]
+fn save_on_suspend(mut events: MessageReader<bevy::window::AppLifecycle>, state: Res<State<AppState>>, s: Res<Session>) {
+    if events.read().any(|e| matches!(e, bevy::window::AppLifecycle::WillSuspend)) && *state.get() == AppState::Playing {
+        save_session(&s);
     }
 }
 fn save_session(s: &Session) {

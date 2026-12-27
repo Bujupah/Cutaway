@@ -153,7 +153,10 @@ fn connect(url: String) -> Link {
 fn tcp(ws: &Socket) -> Option<&TcpStream> { match ws.get_ref() { MaybeTlsStream::Plain(s) => Some(s), MaybeTlsStream::Rustls(s) => Some(&s.sock), _ => None } }
 fn dial(url: &str) -> Result<Socket, String> {
     // rustls refuses to guess when a dependency brings in a second crypto backend, so name one.
+    #[cfg(not(target_os = "ios"))]
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    #[cfg(target_os = "ios")]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let uri: tungstenite::http::Uri = url.parse().map_err(|e| format!("bad address: {e}"))?;
     let host = uri.host().ok_or("bad address")?;
     let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });

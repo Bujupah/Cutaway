@@ -201,7 +201,7 @@ fn enter(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
     });
     commands.insert_resource(Stage { t: 0.0, cue: 0, line: 0, waited: 0.0, held: None, leaving: None, sets, parts: default(), actors, tube, lamp, knob, suns: suns.iter().map(|(e, l)| (e, l.color, l.illuminance)).collect(), ambient: ambient.clone() });
 }
-fn key_name(s: &Settings) -> String { format!("{:?}", key_for(Act::SkipCutscene, &s.bindings)).trim_start_matches("Key").to_string() }
+fn key_name(s: &Settings) -> String { if cfg!(target_os = "ios") { return "Tap".into(); } format!("{:?}", key_for(Act::SkipCutscene, &s.bindings)).trim_start_matches("Key").to_string() }
 
 fn tube_path() -> Vec<Vec3> {
     let (a, b) = (mouth(Era::Curator), mouth(Era::Archivist));

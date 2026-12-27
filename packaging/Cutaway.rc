@@ -1,0 +1,25 @@
+1 ICON "Cutaway.ico"
+
+1 VERSIONINFO
+FILEVERSION CUTAWAY_VERSION
+PRODUCTVERSION CUTAWAY_VERSION
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Cutaway"
+            VALUE "FileVersion", CUTAWAY_VERSION_STRING
+            VALUE "InternalName", "Cutaway"
+            VALUE "OriginalFilename", "Cutaway.exe"
+            VALUE "ProductName", "Cutaway"
+            VALUE "ProductVersion", CUTAWAY_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

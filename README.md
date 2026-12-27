@@ -45,3 +45,46 @@ Keys can be changed under Settings, Controls. Text size, contrast, captions, red
   `--online host` and `--online CODE` do the same for two copies playing together.
 - `cargo run -- --shot out.png [--chapter ...] [--era a|b] [--steps N]` saves a screenshot without opening a window.
 - `tools/blender/*.py` regenerate the models in `assets/models`. `credits.txt` lists where everything comes from.
+
+## Desktop releases
+
+On macOS, install the Xcode command line tools and Python 3.11 or newer.
+For Windows, extract the universal macOS UCRT build of
+[LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215)
+so that `target/llvm-mingw/bin` contains the cross-compiler, or add its bin directory to PATH.
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-gnu
+python3 packaging/release.py
+```
+
+Pass `macos` or `windows` to build just that platform. The script creates versioned ZIPs in
+`releases/` and generates native icons from `packaging/Cutaway.png`. The universal Mac
+app is ad-hoc signed. The Windows x64 executable is unsigned. Extract the whole Windows
+folder so that `assets` stays next to `Cutaway.exe`.
+
+### Linux x86-64
+
+On an x86-64 Linux host with Rust, Python 3.11+, binutils, pkg-config, and the ALSA, Wayland and
+udev development packages, run `python3 packaging/release.py linux`. This creates a
+tar.gz archive with the executable, models, desktop icon, controls and credits.
+Extract the entire archive, then run `./Cutaway` inside its folder.
+
+### iOS
+
+Use Xcode, Python 3.11+, FFmpeg and Rust on an Apple silicon Mac.
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+python3 packaging/ios.py
+```
+
+Pass `simulator` or `device` to build just one. The simulator ZIP contains an ARM64
+app. The device IPA is unsigned. To sign for development, open
+`packaging/Cutaway.xcodeproj` after building, choose your team in Signing & Capabilities
+and select the intended device. The project signs the prepared app under
+`target/ios-pack/`. Rerun the Python script after changing the game or its assets.
+
+Play in landscape. Tap a prop to use it, hold for half a second and release for its
+second action, drag to orbit, or use two fingers to pan and pinch to zoom. Tap the
+hourglass to swap eras in solo play.

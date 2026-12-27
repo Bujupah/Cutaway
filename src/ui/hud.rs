@@ -205,7 +205,7 @@ fn left(mut commands: Commands, s: Res<Session>, set: Res<Settings>, icons: Res<
                 p.spawn((HudBtn::Swap, hud_btn(0.6, 2.5), Tip { title: format!("Visit {}", other.year()), body: format!("Be {} for a while.", other.title()) })).with_children(|p| {
                     p.spawn((Pickable::IGNORE, theme::icon(icons.get(Glyph::Hourglass), 1.2, era_color(other))));
                     p.spawn((Pickable::IGNORE, theme::text(other.year(), 0.85, era_color(other))));
-                    p.spawn(keycap(key_name(key.4)));
+                    if !cfg!(target_os = "ios") { p.spawn(keycap(key_name(key.4))); }
                 });
             } else {
                 let (g, t) = if s.partner { (Glyph::Check, format!("{} is here", other.title())) } else { (Glyph::Hourglass, format!("{} is away", other.title())) };
@@ -396,7 +396,16 @@ fn hints(mut commands: Commands, time: Res<Time>, s: Res<Session>, set: Res<Sett
     if added.is_empty() && last.0 == show { return; }
     let k = |a| key_name(key_for(a, &set.bindings));
     commands.entity(root).despawn_children().with_children(|p| for i in &show {
-        let (key, what) = match i { 0 => ("Click".into(), "use a thing"), 1 => (if set.toggle_drag { "Right-click".into() } else { "Right-drag".to_string() }, "look around"), 2 => (k(Act::SwapEra), "swap era"), 3 => (k(Act::Ping), "ping a spot"), 4 => (k(Act::Reveal), "show what is usable"), _ => (k(Act::Journal), "open the journal") };
+        let (key, what) = if cfg!(target_os = "ios") {
+            match i {
+                0 => ("Tap".into(), "use a thing"),
+                1 => ("Drag".into(), "look around"),
+                2 => ("Hourglass".into(), "swap era"),
+                3 => ("Pinch".into(), "zoom"),
+                4 => ("Hold".into(), "second action"),
+                _ => ("Book".into(), "open journal"),
+            }
+        } else { match i { 0 => ("Click".into(), "use a thing"), 1 => (if set.toggle_drag { "Right-click".into() } else { "Right-drag".to_string() }, "look around"), 2 => (k(Act::SwapEra), "swap era"), 3 => (k(Act::Ping), "ping a spot"), 4 => (k(Act::Reveal), "show what is usable"), _ => (k(Act::Journal), "open the journal") } };
         p.spawn(plate(0.45)).with_children(|p| { p.spawn(keycap(key)); p.spawn((Pickable::IGNORE, theme::text(what, 0.7, PAPER), TextLayout::no_wrap())); });
     });
     last.0 = show;
