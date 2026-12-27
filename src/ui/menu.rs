@@ -1,0 +1,584 @@
+//! Main menu, pause menu and the save file. (Owner: menu agent.)
+//! Pages rebuild from scratch whenever what they show changes; pressed buttons carry a `Do` that says what happens.
+use super::{focus::{Btn, Focus, FocusScope, Pressed}, settings_menu::{Flag, MUTED, key_name, toggle}, theme::{self, BRASS, INK, PAPER, TEAL, text}};
+use crate::{bridge::{camera::{CamRig, MainCam}, input::{Act, Controls, key_for}}, core::*, face::GlyphIcons, kit::RoomRoot, net::{DEFAULT_PORT, NetCmd, NetStatus}, online::RoomCmd, rooms::{ShowBoth, room_origin}, settings::Settings, shot::Shot, sim::{Chapter, Era, Game, Glyph, wire::parse_code}};
+use bevy::{asset::RenderAssetUsages, input_focus::{FocusCause, InputFocus}, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat}, settings::SaveSettingsDeferred,
+    text::{EditableText, EditableTextFilter, TextCursorStyle, TextEdit}, ui_widgets::{ScrollArea, ScrollIntoView, TextInput}};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// Play the opening cinematic for new games.
+const INTRO: bool = true;
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)] enum Page { #[default] Main, Solo, Host, Lobby, Join }
+#[derive(Clone, Copy, Debug, PartialEq)] enum Field { Seed, Address }
+/// What a button does.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+enum Do { Continue, Page(Page), Open(Show), Role(Era), Begin, OpenRoom, OpenDoors, Enter, Edit(Field), Join, Cancel, Resume, Leave, Quit }
+#[derive(Clone, Copy, Debug, PartialEq)] enum Show { Settings, Credits, Journal }
+
+#[derive(Component)] struct MenuRoot;
+#[derive(Component)] struct PauseRoot;
+/// Keyboard focus scrolls itself into view inside this.
+#[derive(Component)] struct Body;
+/// The text input itself (the button around it is `Do::Edit`).
+#[derive(Component, Clone, Copy)] struct Input(Field);
+#[derive(Component)] struct Placeholder(Field);
+#[derive(Resource)] struct Title(Handle<Image>);
+
+#[derive(Resource, Default)]
+struct Menu {
+    page: Page,
+    /// Era picked for the next game.
+    era: Era1,
+    seed: String,
+    address: String,
+    save: Option<Save>,
+    /// Game waiting in the lobby, and whether it is a continued one.
+    lobby: Option<(Game, bool)>,
+    /// The lobby is a room on the server (join code), not a direct connection.
+    room: bool,
+    /// What the visible page was built from; rebuild when it differs.
+    built: String,
+    last: Option<Do>,
+    /// A text field had the keyboard last frame.
+    typing: bool,
+}
+/// `Era` has no default.
+#[derive(Clone, Copy, Debug, PartialEq)] struct Era1(Era);
+impl Default for Era1 { fn default() -> Self { Self(Era::Curator) } }
+/// Whether both rooms were visible before the menu took over the camera.
+#[derive(Resource, Default)] struct Backdrop(Option<bool>);
+
+pub fn plugin(app: &mut App) {
+    // For screenshots of the other pages.
+    let page = if cfg!(debug_assertions) { match std::env::var("CUTAWAY_PAGE").as_deref() { Ok("solo") => Page::Solo, Ok("host") => Page::Host, Ok("lobby") => Page::Lobby, Ok("join") => Page::Join, _ => Page::Main } } else { Page::Main };
+    app.insert_resource(Menu { page, ..default() }).init_resource::<Backdrop>()
+        .add_systems(Startup, make_title).add_systems(PostStartup, ui_camera)
+        .add_systems(OnEnter(AppState::Menu), enter).add_systems(OnExit(AppState::Menu), leave)
+        .add_systems(Update, (fields, press, back_key, pause_key, menu_ui, pause_ui, placeholders, follow_focus).chain().in_set(Flow::Net))
+        .add_systems(Update, backdrop.run_if(in_state(AppState::Menu)).before(Flow::React).after(Flow::Apply))
+        .add_systems(Update, autosave.in_set(Flow::React))
+        .add_systems(Last, save_on_exit);
+}
+/// Screenshots render to an image, which Bevy does not pick as the UI camera by itself.
+fn ui_camera(mut commands: Commands, q: Query<Entity, (With<MainCam>, Without<IsDefaultUiCamera>)>) { for e in &q { commands.entity(e).insert(IsDefaultUiCamera); } }
+
+// ---------------------------------------------------------------- behind the menu
+
+fn enter(mut m: ResMut<Menu>, mut ov: ResMut<Overlay>, mut s: ResMut<Session>, set: Res<Settings>, shot: Option<Res<Shot>>, mut first: Local<bool>) {
+    *ov = Overlay::None;
+    s.mode = Mode::Solo;
+    if *first { m.page = Page::Main; }
+    *first = true;
+    m.save = if shot.is_some() { None } else { data_dir().and_then(|d| load(&d)) };
+    if let Some(sv) = &m.save { m.era = Era1(sv.era); }
+    (m.address, m.lobby, m.last, m.typing) = (set.last_address.clone(), None, None, false);
+    m.seed.clear();
+    m.built.clear();
+}
+fn leave(mut commands: Commands, q: Query<Entity, With<MenuRoot>>, mut rig: ResMut<CamRig>, mut both: ResMut<ShowBoth>, mut b: ResMut<Backdrop>, mut rooms: Query<(&RoomRoot, &mut Transform)>, mut input: ResMut<InputFocus>) {
+    for e in &q { commands.entity(e).despawn(); }
+    input.clear();
+    if let Some(was) = b.0.take() { both.0 = was; *rig = CamRig::default(); }
+    for (r, mut t) in &mut rooms { *t = Transform::from_translation(room_origin(r.0)); }
+}
+/// Both dioramas float side by side, swaying gently. The menu sits in the gap between them.
+fn backdrop(time: Res<Time>, set: Res<Settings>, mut b: ResMut<Backdrop>, mut rig: ResMut<CamRig>, mut both: ResMut<ShowBoth>, mut rooms: Query<(&RoomRoot, &mut Transform)>, cam: Query<&Camera, With<MainCam>>) {
+    if b.0.is_none() { b.0 = Some(both.0); }
+    if !both.0 { both.0 = true; }
+    let t = if set.reduce_motion { 0.0 } else { time.elapsed_secs_wrapped() };
+    let aspect = cam.iter().find_map(|c| c.logical_viewport_size()).map_or(1.6, |v| v.x / v.y.max(1.0));
+    let d = CamRig::default();
+    *rig = CamRig { target: Vec3::Y * 2.6, yaw: d.yaw + 0.035 * (t * 0.23).sin(), pitch: 0.55 + 0.03 * (t * 0.31).sin(), height: (43.0 / aspect).max(24.0), cinematic: true };
+    for (r, mut tr) in &mut rooms {
+        let p = t * 0.42 + r.0.idx() as f32 * 2.1;
+        *tr = Transform::from_translation(room_origin(r.0) + Vec3::Y * (0.35 * p.sin())).with_rotation(Quat::from_rotation_y(0.10 * (p * 0.7).sin()));
+    }
+}
+
+// ---------------------------------------------------------------- pages
+
+fn menu_ui(mut commands: Commands, state: Res<State<AppState>>, ov: Res<Overlay>, set: Res<Settings>, status: Res<NetStatus>, title: Res<Title>, icons: Res<GlyphIcons>, q: Query<Entity, With<MenuRoot>>, mut m: ResMut<Menu>, mut focus: ResMut<Focus>) {
+    if *state.get() != AppState::Menu || *ov != Overlay::None {
+        for e in &q { commands.entity(e).despawn(); }
+        if !m.built.is_empty() { m.built.clear(); }
+        return;
+    }
+    let big = set.text_scale > 1.3;
+    let key = format!("{:?} {:?} {:?} {big}", m.page, m.era, *status);
+    if key == m.built { return; }
+    for e in &q { commands.entity(e).despawn(); }
+    let mut ui = Page_ { m: &m, set: &set, status: &status, icons: &icons, big, first: None, again: None };
+    let fade = |a: f32| INK.with_alpha(a);
+    commands.spawn((MenuRoot, FocusScope, Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, padding: UiRect::axes(rem(1), vh(2)), row_gap: rem(0.5), ..default() },
+        BackgroundGradient::from(LinearGradient::to_bottom(vec![ColorStop::percent(fade(0.88), 0), ColorStop::percent(fade(0.30), 34), ColorStop::percent(fade(0.12), 60), ColorStop::percent(fade(0.85), 100)])))).with_children(|p| {
+        p.spawn((ImageNode::new(title.0.clone()), Node { width: vw(if big { 40.0 } else { 58.0 }), aspect_ratio: Some(TITLE_SIZE.0 as f32 / TITLE_SIZE.1 as f32), flex_shrink: 0.0, ..default() }));
+        if !big || m.page == Page::Main { p.spawn((text("Two Eras. One Brain Cell.", 1.15, PAPER), TextShadow { offset: Vec2::splat(2.0), color: INK }, Node { flex_shrink: 0.0, margin: UiRect::top(vh(-1)), ..default() })); }
+        p.spawn(Node { flex_grow: 1.0, flex_shrink: 1.0, flex_basis: px(0), min_height: px(0), width: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() }).with_children(|p| {
+            let width = if big { rem(29) } else if m.page == Page::Main { rem(17) } else { rem(27) };
+            p.spawn((Body, ScrollArea, Node { width, max_width: percent(100), max_height: percent(100), flex_direction: FlexDirection::Column, row_gap: rem(0.5), padding: UiRect::all(rem(0.9)), border: px(2).all(), border_radius: BorderRadius::all(rem(1.1)), overflow: Overflow::scroll_y(), ..default() },
+                BorderColor::all(BRASS.with_alpha(0.35)), BackgroundColor(fade(if set.high_contrast { 1.0 } else { 0.80 })))).with_children(|p| match m.page { Page::Main => ui.main(p), Page::Solo => ui.solo(p), Page::Host => ui.host(p), Page::Lobby => ui.lobby(p), Page::Join => ui.join(p) });
+        });
+        // Accessible before the first sound plays.
+        p.spawn(Node { width: percent(100), flex_shrink: 0.0, flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Center, justify_content: JustifyContent::Center, column_gap: rem(0.6), row_gap: rem(0.3), ..default() }).with_children(|p| {
+            for (f, label) in [(Flag::Subtitles, "Subtitles"), (Flag::Captions, "Sound captions")] {
+                p.spawn((text(label, 0.8, PAPER), Node { margin: UiRect::left(rem(0.8)), ..default() }));
+                toggle(p, f, &set, false);
+            }
+        });
+    });
+    focus.0 = ui.again.or(ui.first);
+    m.built = key;
+}
+
+/// Everything a page needs while it is being built.
+struct Page_<'a> { m: &'a Menu, set: &'a Settings, status: &'a NetStatus, icons: &'a GlyphIcons, big: bool, first: Option<Entity>, again: Option<Entity> }
+type P<'a, 'b> = &'a mut ChildSpawnerCommands<'b>;
+impl Page_<'_> {
+    /// Full-width button.
+    fn button(&mut self, p: P, label: &str, act: Do) -> Entity {
+        let mut b = p.spawn((theme::button(label), act));
+        b.entry::<Node>().and_modify(|mut n| { n.width = percent(100); n.flex_shrink = 0.0; });
+        let e = b.id();
+        self.first.get_or_insert(e);
+        if self.m.last == Some(act) { self.again = Some(e); }
+        e
+    }
+    /// Two entries side by side once the text is so large that one column would not fit.
+    fn pair(&mut self, p: P, entries: &[(&str, Do)]) {
+        if !self.big { for (l, d) in entries { self.button(p, l, *d); } return; }
+        p.spawn(Node { display: Display::Grid, grid_template_columns: RepeatedGridTrack::flex(2, 1.0), column_gap: rem(0.5), row_gap: rem(0.5), flex_shrink: 0.0, ..default() }).with_children(|p| for (l, d) in entries { self.button(p, l, *d); });
+    }
+    /// Something to read out over the phone.
+    fn big(&self, p: P, what: String) {
+        p.spawn((Node { justify_content: JustifyContent::Center, padding: UiRect::axes(rem(0.5), rem(0.6)), border: px(2).all(), border_radius: BorderRadius::all(rem(0.5)), flex_shrink: 0.0, ..default() }, BorderColor::all(PAPER.with_alpha(0.5)), BackgroundColor(PAPER))).with_children(|p| { p.spawn(text(what, 1.4, INK)); });
+    }
+    fn heading(&self, p: P, title: &str, hint: String) {
+        p.spawn((text(title, 1.3, BRASS), Node { flex_shrink: 0.0, ..default() }));
+        if !hint.is_empty() { self.note(p, hint, MUTED); }
+    }
+    fn note(&self, p: P, s: impl Into<String>, color: Color) { p.spawn((text(s, 0.75, color), Node { flex_shrink: 0.0, ..default() })); }
+    /// Bordered message, with a symbol so that it does not depend on colour.
+    fn banner(&self, p: P, g: Glyph, s: impl Into<String>) {
+        p.spawn((Node { column_gap: rem(0.5), align_items: AlignItems::Center, padding: UiRect::all(rem(0.5)), border: UiRect::left(px(4)), flex_shrink: 0.0, ..default() }, BorderColor::all(BRASS), BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.06)))).with_children(|p| {
+            p.spawn(theme::icon(self.icons.get(g), 1.3, BRASS)).entry::<Node>().and_modify(|mut n| n.flex_shrink = 0.0);
+            p.spawn((text(s, 0.8, PAPER), Node { flex_shrink: 1.0, flex_grow: 1.0, flex_basis: px(0), ..default() }));
+        });
+    }
+    fn era_choice(&mut self, p: P) {
+        p.spawn(Node { column_gap: rem(0.5), flex_shrink: 0.0, ..default() }).with_children(|p| for (e, color) in [(Era::Curator, BRASS), (Era::Archivist, TEAL.lighter(0.25))] {
+            let on = self.m.era.0 == e;
+            let mut b = p.spawn((theme::button(""), Do::Role(e)));
+            b.entry::<Btn>().and_modify(move |mut b| b.on = on);
+            b.entry::<Node>().and_modify(|mut n| { n.flex_grow = 1.0; n.flex_basis = px(0); n.flex_direction = FlexDirection::Column; });
+            b.despawn_children().with_children(|p| {
+                p.spawn((text(e.year(), 1.5, color), Pickable::IGNORE));
+                p.spawn((text(e.title(), 0.85, PAPER), Pickable::IGNORE));
+                p.spawn((Node { column_gap: rem(0.3), height: rem(1), align_items: AlignItems::Center, ..default() }, Pickable::IGNORE)).with_children(|p| if on { p.spawn(theme::icon(self.icons.get(Glyph::Check), 0.9, PAPER)); p.spawn(text("chosen", 0.7, PAPER)); });
+            });
+            if self.m.last == Some(Do::Role(e)) { self.again = Some(b.id()); }
+        });
+    }
+    fn field(&mut self, p: P, label: &str, f: Field, value: &str, placeholder: &str) {
+        self.note(p, label, PAPER);
+        let mut b = p.spawn((Do::Edit(f), Btn::default(), Node { width: percent(100), height: rem(2.1), flex_shrink: 0.0, align_items: AlignItems::Center, padding: UiRect::horizontal(rem(0.7)), border: px(2).all(), border_radius: BorderRadius::all(rem(0.5)), ..default() }, BorderColor::all(BRASS), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35))));
+        b.with_children(|p| {
+            p.spawn((Input(f), TextInput, EditableText { max_characters: Some(48), ..EditableText::new(value) }, EditableTextFilter::new(move |c| match f { Field::Seed => c.is_ascii_alphanumeric() || c == ' ' || c == '-', Field::Address => c.is_ascii_alphanumeric() || " .:-_[]".contains(c) }),
+                TextLayout::no_wrap(), TextFont { font_size: FontSize::Rem(0.95), ..default() }, TextColor(PAPER), TextCursorStyle { color: BRASS, selection_color: TEAL, ..default() }, Node { width: percent(100), ..default() }));
+            p.spawn((Placeholder(f), text(placeholder, 0.95, MUTED), Pickable::IGNORE, Node { position_type: PositionType::Absolute, left: rem(0.9), ..default() }));
+        });
+        if self.m.last == Some(Do::Edit(f)) { self.again = Some(b.id()); }
+    }
+    fn relaxed(&self, p: P) {
+        p.spawn(Node { align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, column_gap: rem(0.6), flex_shrink: 0.0, ..default() }).with_children(|p| {
+            p.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 1.0, ..default() }).with_children(|p| { p.spawn(text("Relaxed mode", 0.9, PAPER)); p.spawn(text("No time pressure in any puzzle.", 0.7, MUTED)); });
+            toggle(p, Flag::Relaxed, self.set, false);
+        });
+    }
+    fn replaces_save(&self, p: P) { if let Some(s) = &self.m.save { self.banner(p, Glyph::Book, format!("This replaces your saved game ({}).", chapter_name(s.game.chapter))); } }
+
+    fn main(&mut self, p: P) {
+        if let NetStatus::Failed(why) = self.status { self.banner(p, Glyph::Phone, why.clone()); }
+        if let Some(s) = &self.m.save {
+            self.button(p, "Continue", Do::Continue);
+            p.spawn((text(format!("{}, {}", chapter_name(s.game.chapter), if s.online { "hosted online" } else { "solo" }), 0.75, MUTED), Node { align_self: AlignSelf::Center, margin: UiRect::bottom(rem(0.2)), flex_shrink: 0.0, ..default() }));
+        }
+        self.pair(p, &[("New solo game", Do::Page(Page::Solo)), ("Host online game", Do::Page(Page::Host)), ("Join online game", Do::Page(Page::Join)), ("Settings", Do::Open(Show::Settings)), ("Credits", Do::Open(Show::Credits)), ("Quit", Do::Quit)]);
+    }
+    fn solo(&mut self, p: P) {
+        self.heading(p, "New solo game", format!("You play both of them. {} swaps eras whenever you like.", key_name(key_for(Act::SwapEra, &self.set.bindings))));
+        self.button(p, "Begin", Do::Begin);
+        self.note(p, "Start as", PAPER);
+        self.era_choice(p);
+        self.field(p, "Seed (same seed, same puzzles)", Field::Seed, &self.m.seed, "random");
+        self.relaxed(p);
+        self.replaces_save(p);
+        self.button(p, "Back", Do::Page(Page::Main));
+    }
+    fn host(&mut self, p: P) {
+        self.heading(p, "Host online game", "You pick an era, your colleague gets the other one. Swap roles for a different game next time.".into());
+        if let NetStatus::Failed(why) = self.status { self.banner(p, Glyph::Phone, why.clone()); }
+        self.button(p, "Get a join code", Do::OpenRoom);
+        self.note(p, "You are", PAPER);
+        self.era_choice(p);
+        self.field(p, "Seed (same seed, same puzzles)", Field::Seed, &self.m.seed, "random");
+        self.relaxed(p);
+        self.replaces_save(p);
+        self.button(p, "Same network, no server", Do::OpenDoors);
+        self.button(p, "Back", Do::Page(Page::Main));
+    }
+    fn lobby(&mut self, p: P) {
+        match self.status {
+            NetStatus::Failed(why) => { self.heading(p, "The phone line is down", String::new()); self.banner(p, Glyph::Phone, why.clone()); self.button(p, "Try again", if self.m.room { Do::OpenRoom } else { Do::OpenDoors }); }
+            NetStatus::Room { .. } | NetStatus::Connected if !self.m.room => self.heading(p, "Opening the lobby", "One moment.".into()),
+            NetStatus::Room { code } => {
+                self.heading(p, "The lobby is open", format!("Tell {} to choose \"Join online game\" and type:", self.m.era.0.other().title()));
+                self.big(p, code.clone());
+                self.button(p, "Enter the manor", Do::Enter);
+                self.note(p, "They can join now or while you are already playing.", MUTED);
+            }
+            NetStatus::Connected => { self.heading(p, "Your colleague is here", "Mind the goose.".into()); self.button(p, "Enter the manor", Do::Enter); }
+            NetStatus::Hosting { port, lan_ip } => {
+                self.heading(p, "The lobby is open", format!("Tell {} to choose \"Join online game\" and type:", self.m.era.0.other().title()));
+                self.big(p, format!("{lan_ip}:{port}"));
+                self.note(p, format!("That works on the same network. Over the internet, forward UDP port {port} on your router and share your public address instead."), MUTED);
+                self.button(p, "Enter the manor", Do::Enter);
+                self.note(p, "They can join now or while you are already playing.", MUTED);
+            }
+            _ => self.heading(p, "Opening the lobby", "One moment.".into()),
+        }
+        self.button(p, "Cancel", Do::Cancel);
+    }
+    fn join(&mut self, p: P) {
+        self.heading(p, "Join online game", "Your host sees the code in the lobby and in their pause menu.".into());
+        if *self.status == NetStatus::Connecting {
+            self.banner(p, Glyph::Hourglass, format!("Connecting to {}. If your host is still in the lobby, the game starts as soon as they enter.", self.set.last_address));
+            self.button(p, "Cancel", Do::Cancel);
+            return;
+        }
+        if let NetStatus::Failed(why) = self.status { self.banner(p, Glyph::Phone, why.clone()); }
+        self.field(p, "Join code, or address on the same network", Field::Address, &self.m.address, "GOOSE-VALVE-427");
+        self.button(p, "Join", Do::Join);
+        self.button(p, "Back", Do::Page(Page::Main));
+    }
+}
+fn chapter_name(c: Chapter) -> &'static str { match c { Chapter::Study => "Chapter 1: The Study", Chapter::Clocktower => "Chapter 2: The Clocktower", Chapter::Observatory => "Chapter 3: The Observatory", Chapter::Victory => "The End" } }
+
+fn pause_ui(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>>, s: Res<Session>, status: Res<NetStatus>, q: Query<Entity, With<PauseRoot>>, mut focus: ResMut<Focus>, mut built: Local<String>) {
+    let open = *ov == Overlay::Pause && *state.get() != AppState::Menu;
+    let key = if open { format!("{:?} {} {:?}", s.mode, s.partner, *status) } else { String::new() };
+    if key == *built { return; }
+    for e in &q { commands.entity(e).despawn(); }
+    *built = key;
+    if !open { return; }
+    let mut first = None;
+    commands.spawn((theme::overlay_root(), PauseRoot)).with_children(|p| { p.spawn(theme::card(24.0)).with_children(|p| {
+        p.spawn(text("Paused", 1.6, BRASS));
+        let line = match (s.mode, s.partner) {
+            (Mode::Solo, _) => format!("{}. Both eras are waiting for you.", chapter_name(s.game.chapter)),
+            (_, true) => "The manor does not stop: your colleague is still at work.".into(),
+            (Mode::Host, false) => match &*status { NetStatus::Hosting { port, lan_ip } => format!("Waiting for your colleague. They can join at {lan_ip}:{port}"), NetStatus::Failed(w) => w.clone(), _ => "Your colleague is not connected.".into() },
+            (Mode::Join, false) if matches!(*status, NetStatus::Room { .. }) => if let NetStatus::Room { code } = &*status { format!("Waiting for your colleague. They can join with the code {code}") } else { String::new() },
+            (Mode::Join, false) => "The line to your host is quiet.".into(),
+        };
+        p.spawn(text(line, 0.8, PAPER));
+        let guest = s.mode == Mode::Join && !s.owner;
+        let leave = if guest { "Leave game" } else { "Save and quit to menu" };
+        for (l, d) in [("Resume", Do::Resume), ("Clue journal", Do::Open(Show::Journal)), ("Settings", Do::Open(Show::Settings)), (leave, Do::Leave), (if guest { "Quit" } else { "Save and quit" }, Do::Quit)] {
+            let mut b = p.spawn((theme::button(l), d));
+            b.entry::<Node>().and_modify(|mut n| n.flex_shrink = 0.0);
+            first.get_or_insert(b.id());
+        }
+    }); });
+    focus.0 = first;
+}
+
+// ---------------------------------------------------------------- input
+
+fn press(mut ev: MessageReader<Pressed>, q: Query<&Do>, inputs: Query<(Entity, &Input)>, mut texts: Query<&mut EditableText>, mut m: ResMut<Menu>, mut set: ResMut<Settings>, s: Res<Session>, state: Res<State<AppState>>, mut start: MessageWriter<StartGame>, (mut net, mut room): (MessageWriter<NetCmd>, MessageWriter<RoomCmd>), mut next: ResMut<NextState<AppState>>, mut ov: ResMut<Overlay>, mut input: ResMut<InputFocus>, mut exit: MessageWriter<AppExit>, mut commands: Commands, shot: Option<Res<Shot>>) {
+    for e in ev.read() {
+        let Ok(&d) = q.get(e.0) else { continue };
+        if m.last != Some(d) { m.last = Some(d); }
+        // The game follows the player's settings from its first moment.
+        let rules = |mut g: Game| { g.relaxed = set.relaxed; g.sync_secs = set.sync_secs.clamp(6, 12); g };
+        match d {
+            Do::Continue => if let Some(sv) = m.save.clone() {
+                m.era = Era1(sv.era);
+                if sv.room { m.page = Page::Lobby; m.room = true; m.lobby = Some((sv.game.clone(), true)); room.write(RoomCmd::Create { game: Box::new(rules(sv.game)), era: sv.era }); }
+                else if sv.online { m.room = false; m.lobby = Some((sv.game, true)); m.page = Page::Lobby; net.write(NetCmd::Host { port: DEFAULT_PORT, host_era: sv.era }); }
+                else { start.write(StartGame { game: rules(sv.game), mode: Mode::Solo, era: sv.era, skip_intro: true }); }
+            },
+            // Moving on also clears an old connection error.
+            Do::Page(to) => { m.page = to; net.write(NetCmd::Disconnect); }
+            Do::Open(x) => *ov = match x { Show::Settings => Overlay::Settings, Show::Credits => Overlay::Credits, Show::Journal => Overlay::Journal },
+            Do::Role(e) => m.era = Era1(e),
+            Do::Begin => { start.write(StartGame { game: rules(Game::new(seed_from(&m.seed))), mode: Mode::Solo, era: m.era.0, skip_intro: !INTRO }); }
+            Do::OpenRoom => {
+                if m.lobby.is_none() { m.lobby = Some((Game::new(seed_from(&m.seed)), false)); }
+                (m.page, m.room) = (Page::Lobby, true);
+                if let Some((g, _)) = &m.lobby { room.write(RoomCmd::Create { game: Box::new(rules(g.clone())), era: m.era.0 }); }
+            }
+            Do::OpenDoors => {
+                m.room = false;
+                if m.lobby.is_none() { m.lobby = Some((Game::new(seed_from(&m.seed)), false)); }
+                m.page = Page::Lobby;
+                net.write(NetCmd::Host { port: DEFAULT_PORT, host_era: m.era.0 });
+            }
+            // The server answers with the game itself, which starts it.
+            Do::Enter if m.room => { m.lobby = None; room.write(RoomCmd::Begin); }
+            Do::Enter => if let Some((g, live)) = m.lobby.take() { start.write(StartGame { game: rules(g), mode: Mode::Host, era: m.era.0, skip_intro: live || !INTRO }); },
+            Do::Edit(f) => if !m.typing && let Some((e, _)) = inputs.iter().find(|(_, i)| i.0 == f) {
+                input.set(e, FocusCause::Navigated);
+                if let Ok(mut t) = texts.get_mut(e) { t.queue_edit(TextEdit::SelectAll); }
+            },
+            Do::Join => join(&mut m, &mut set, &mut net, &mut room, &mut commands),
+            Do::Cancel => { net.write(NetCmd::Disconnect); m.lobby = None; m.page = Page::Main; }
+            Do::Resume => *ov = Overlay::None,
+            Do::Leave => {
+                if shot.is_none() { save_session(&s); }
+                if s.mode != Mode::Solo { net.write(NetCmd::Disconnect); }
+                *ov = Overlay::None;
+                next.set(AppState::Menu);
+            }
+            // `save_on_exit` writes the save.
+            Do::Quit => { if s.mode != Mode::Solo && *state.get() != AppState::Menu { net.write(NetCmd::Disconnect); } exit.write(AppExit::Success); }
+        }
+    }
+}
+fn join(m: &mut Menu, set: &mut Settings, net: &mut MessageWriter<NetCmd>, room: &mut MessageWriter<RoomCmd>, commands: &mut Commands) {
+    let a = m.address.trim().to_string();
+    if a.is_empty() { return; }
+    if set.last_address != a { set.last_address = a.clone(); commands.queue(SaveSettingsDeferred::default()); }
+    if let Some(code) = parse_code(&a) { room.write(RoomCmd::Join { code }); } else { net.write(NetCmd::Join { address: a }); }
+}
+/// Text fields: Enter (or a click) starts typing, Enter again finishes, arrows and Tab leave.
+fn fields(keys: Res<ButtonInput<KeyCode>>, mut input: ResMut<InputFocus>, q: Query<(Entity, &Input, &EditableText, &ChildOf)>, mut m: ResMut<Menu>, mut focus: ResMut<Focus>, mut set: ResMut<Settings>, mut net: MessageWriter<NetCmd>, mut room: MessageWriter<RoomCmd>, mut commands: Commands) {
+    for (_, i, t, _) in &q {
+        let v = t.value().to_string();
+        if i.0 == Field::Seed && m.seed != v { m.seed = v; } else if i.0 == Field::Address && m.address != v { m.address = v; }
+    }
+    let Some((_, i, _, wrap)) = input.get().and_then(|e| q.get(e).ok()) else { return };
+    focus.0 = Some(wrap.parent());
+    if !m.typing { return; } // the key press that opened the field
+    let hit = |k: &[KeyCode]| k.iter().any(|k| keys.just_pressed(*k));
+    let done = hit(&[KeyCode::Enter, KeyCode::NumpadEnter]);
+    if done && i.0 == Field::Address { join(&mut m, set.bypass_change_detection(), &mut net, &mut room, &mut commands); set.set_changed(); }
+    if done || hit(&[KeyCode::Tab, KeyCode::ArrowUp, KeyCode::ArrowDown]) { input.clear(); }
+}
+/// Back steps out of a page. Escape inside a text field only leaves the field.
+fn back_key(mut c: ResMut<Controls>, state: Res<State<AppState>>, ov: Res<Overlay>, input: Res<InputFocus>, q: Query<(), With<Input>>, mut m: ResMut<Menu>, mut net: MessageWriter<NetCmd>, mut prev: Local<bool>) {
+    let was_typing = m.typing;
+    let typing = input.get().is_some_and(|e| q.contains(e));
+    if was_typing != typing { m.typing = typing; }
+    // `prev`: the menu itself was in front last frame, so this press did not just close Settings or Credits.
+    let front = *state.get() == AppState::Menu && *ov == Overlay::None;
+    if front && *prev && !typing && !was_typing && m.page != Page::Main && c.just(Act::Back) {
+        c.just.remove(&Act::Back);
+        net.write(NetCmd::Disconnect);
+        m.lobby = None;
+        m.page = Page::Main;
+    }
+    *prev = front;
+}
+/// Pause opens and closes the pause menu, but only when nobody else reacted to the same key press.
+fn pause_key(mut c: ResMut<Controls>, state: Res<State<AppState>>, mut ov: ResMut<Overlay>, mut prev: Local<Overlay>) {
+    if *state.get() == AppState::Playing && *prev == *ov && (c.just(Act::Pause) || c.just(Act::Back)) {
+        let to = match *ov { Overlay::None => Some(Overlay::Pause), Overlay::Pause => Some(Overlay::None), _ => None };
+        if let Some(to) = to { *ov = to; c.just.remove(&Act::Pause); c.just.remove(&Act::Back); }
+    }
+    if *prev != *ov { *prev = ov.clone(); }
+}
+fn placeholders(m: Res<Menu>, mut q: Query<(&Placeholder, &mut Visibility)>) {
+    for (p, mut v) in &mut q { let empty = match p.0 { Field::Seed => m.seed.is_empty(), Field::Address => m.address.is_empty() }; v.set_if_neq(if empty { Visibility::Inherited } else { Visibility::Hidden }); }
+}
+fn follow_focus(focus: Res<Focus>, parents: Query<&ChildOf>, bodies: Query<(), With<Body>>, mut last: Local<Option<Entity>>, mut commands: Commands) {
+    if *last == focus.0 { return; }
+    *last = focus.0;
+    if let Some(e) = focus.0 && parents.iter_ancestors(e).any(|a| bodies.contains(a)) { commands.trigger(ScrollIntoView { entity: e }); }
+}
+
+/// Numbers are used as they are, words are hashed, nothing means a surprise.
+fn seed_from(s: &str) -> u64 {
+    let s = s.trim();
+    if s.is_empty() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
+        return (n ^ (n >> 21)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
+    }
+    s.parse().unwrap_or_else(|_| s.to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)))
+}
+
+// ---------------------------------------------------------------- saves
+
+const SAVE_VERSION: u32 = 1;
+const AUTOSAVE_SECS: f32 = 20.0;
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Save { version: u32, pub era: Era, /// hosted game: Continue opens the lobby again
+    pub online: bool, /// ... with a join code from the server
+    #[serde(default)] pub room: bool, pub game: Game }
+
+/// Per-user folder for save files; None when the environment does not say.
+fn data_dir() -> Option<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
+    if cfg!(target_os = "macos") { Some(var("HOME")?.join("Library/Application Support/Cutaway")) }
+    else if cfg!(target_os = "windows") { Some(var("APPDATA")?.join("Cutaway")) }
+    else { Some(var("XDG_DATA_HOME").or_else(|| Some(var("HOME")?.join(".local/share")))?.join("cutaway")) }
+}
+fn save_path(dir: &Path) -> PathBuf { dir.join("save.json") }
+/// Written next to the old file, then renamed over it: a crash never leaves half a save.
+fn store(dir: &Path, save: &Save) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join("save.json.new");
+    { use std::io::Write; let mut f = std::fs::File::create(&tmp)?; f.write_all(&serde_json::to_vec(save)?)?; f.sync_all()?; }
+    std::fs::rename(&tmp, save_path(dir))
+}
+/// Unreadable or outdated saves are set aside as `save.json.bad` instead of being overwritten.
+fn load(dir: &Path) -> Option<Save> {
+    let path = save_path(dir);
+    let bytes = std::fs::read(&path).ok()?;
+    match serde_json::from_slice::<Save>(&bytes) {
+        Ok(s) if s.version == SAVE_VERSION => (s.game.chapter != Chapter::Victory).then_some(s),
+        other => {
+            warn!("Cannot use the save file ({}); keeping it as save.json.bad", other.map_or_else(|e| e.to_string(), |s| format!("version {}", s.version)));
+            let _ = std::fs::rename(&path, dir.join("save.json.bad"));
+            None
+        }
+    }
+}
+fn save_session(s: &Session) {
+    if crate::settings::headless() { return; }
+    if s.mode == Mode::Join && !s.owner || s.game.chapter == Chapter::Victory { return; }
+    let save = Save { version: SAVE_VERSION, era: s.era, online: s.mode != Mode::Solo, room: s.owner, game: s.game.clone() };
+    if let Some(Err(e)) = data_dir().map(|d| store(&d, &save)) { warn!("Could not save the game: {e}"); }
+}
+fn autosave(time: Res<Time<Real>>, s: Res<Session>, state: Res<State<AppState>>, shot: Option<Res<Shot>>, mut timer: Local<f32>, mut chapter: Local<Option<Chapter>>) {
+    if shot.is_some() || crate::settings::headless() || s.mode == Mode::Join && !s.owner || !matches!(state.get(), AppState::Playing | AppState::Victory) { (*timer, *chapter) = (0.0, None); return; }
+    *timer += time.delta_secs();
+    if *chapter == Some(s.game.chapter) && *timer < AUTOSAVE_SECS { return; }
+    let changed = *chapter != Some(s.game.chapter);
+    (*timer, *chapter) = (0.0, Some(s.game.chapter));
+    // The story is over: nothing left to continue.
+    if s.game.chapter == Chapter::Victory { if changed && let Some(d) = data_dir() { let _ = std::fs::remove_file(save_path(&d)); } } else { save_session(&s); }
+}
+fn save_on_exit(mut exit: MessageReader<AppExit>, s: Res<Session>, state: Res<State<AppState>>, shot: Option<Res<Shot>>) { if exit.read().next().is_some() && shot.is_none() && *state.get() == AppState::Playing { save_session(&s); } }
+
+// ---------------------------------------------------------------- title
+
+const TITLE_SIZE: (u32, u32) = (1590, 290);
+/// "CUTAWAY", sliced in two: engraved brass above the cut, a glowing CRT below it.
+fn make_title(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    let (w, h) = TITLE_SIZE;
+    commands.insert_resource(Title(images.add(Image::new(Extent3d { width: w, height: h, depth_or_array_layers: 1 }, TextureDimension::D2, draw_title(w, h), TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD))));
+}
+/// Strokes of one letter in a box `width` x 1 (y down). Strokes that leave the box are cut off flat.
+struct Letter { x: f32, width: f32, lines: Vec<[Vec2; 2]> }
+const STROKE: f32 = 0.095;
+fn letters() -> Vec<Letter> {
+    let mut out: Vec<Letter> = vec![];
+    let mut x = 0.0;
+    for c in "CUTAWAY".chars() {
+        let w = STROKE;
+        let arc = |c: Vec2, r: Vec2, a: f32, b: f32| -> Vec<Vec2> { (0..=20).map(|i| { let t = (a + (b - a) * i as f32 / 20.0).to_radians(); c + vec2(t.cos(), t.sin()) * r }).collect() };
+        let (width, strokes): (f32, Vec<Vec<Vec2>>) = match c {
+            'C' => (0.84, vec![arc(vec2(0.46, 0.5), vec2(0.46 - w, 0.5 - w), 48.0, 312.0)]),
+            'U' => { let (width, r) = (0.80, 0.40 - w); let mut v = vec![vec2(w, -1.0)]; v.extend(arc(vec2(0.40, 1.0 - w - r), Vec2::splat(r), 180.0, 0.0)); v.push(vec2(width - w, -1.0)); (width, vec![v]) }
+            'T' => (0.78, vec![vec![vec2(-1.0, w), vec2(2.0, w)], vec![vec2(0.39, w), vec2(0.39, 2.0)]]),
+            'A' => (0.98, vec![vec![vec2(0.0, 1.265), vec2(0.49, 0.0), vec2(0.98, 1.265)], vec![vec2(0.22, 0.70), vec2(0.76, 0.70)]]),
+            'W' => (1.34, vec![vec![vec2(0.0, -0.36), vec2(0.36, 1.0), vec2(0.67, 0.12), vec2(0.98, 1.0), vec2(1.34, -0.36)]]),
+            _ => (0.94, vec![vec![vec2(-0.06, -0.3), vec2(0.47, 0.54), vec2(1.0, -0.3)], vec![vec2(0.47, 0.54), vec2(0.47, 2.0)]]),
+        };
+        out.push(Letter { x, width, lines: strokes.iter().flat_map(|s| s.windows(2).map(|p| [p[0], p[1]])).collect() });
+        // Optical kerning: slanted neighbours tuck in.
+        x += width + match c { 'T' | 'A' | 'W' => 0.02, _ => 0.15 };
+    }
+    out
+}
+/// (distance to the outline, distance to the stroke's centre line), in letter heights.
+fn title_distance(ls: &[Letter], p: Vec2) -> (f32, f32) {
+    let mut best = (1.0f32, 1.0f32);
+    for l in ls {
+        let q = p - vec2(l.x, 0.0);
+        if q.x < -0.12 || q.x > l.width + 0.12 { continue; }
+        let centre = l.lines.iter().map(|[a, b]| { let ab = *b - *a; (q - *a - ab * ((q - *a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0)).length() }).fold(1.0, f32::min);
+        let d = (centre - STROKE).max(-q.x).max(q.x - l.width).max(-q.y).max(q.y - 1.0);
+        if d < best.0 { best = (d, centre); }
+    }
+    best
+}
+fn draw_title(w: u32, h: u32) -> Vec<u8> {
+    const S: f32 = 200.0; // pixels per letter height
+    let ls = letters();
+    let total = ls.last().map_or(1.0, |l| l.x + l.width) * S;
+    let origin = vec2((w as f32 - total) / 2.0, 40.0);
+    let col = |c: u32| Vec3::new((c >> 16 & 255) as f32, (c >> 8 & 255) as f32, (c & 255) as f32);
+    let ink = col(0x0E1519);
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h { for x in 0..w {
+        let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
+        // The cut climbs slightly; the lower half has slipped along it.
+        let cut = p.y - (origin.y + S * 0.53 - (p.x - w as f32 / 2.0) * 0.035);
+        let upper = cut < 0.0;
+        let q = p - origin - if upper { vec2(-5.0, -2.0) } else { vec2(7.0, 5.0) };
+        let (d, centre) = title_distance(&ls, q / S);
+        let (d, centre) = ((d * S).max(3.0 - cut.abs()), centre * S);
+        let v = (q.y / S).clamp(0.0, 1.0);
+        let mut c = if upper { col(0xFBE3A0).lerp(col(0xD6942A), (v * 1.9).min(1.0)) } else { col(0x7FE9DE).lerp(col(0x1E8F93), ((v - 0.5) * 2.0).clamp(0.0, 1.0)) };
+        if upper { c = c.lerp(col(0x7A4A12), (1.0 - ((centre - 2.2) / 1.5).clamp(0.0, 1.0)) * 0.8); } // engraved line
+        else if y % 7 < 2 { c *= 0.72; } // scanlines
+        let fill = (0.5 - d).clamp(0.0, 1.0);
+        let edge = (4.5 - d).clamp(0.0, 1.0);
+        let shadow = (1.0 - (title_distance(&ls, (q - vec2(4.0, 8.0)) / S).0 * S / 9.0)).clamp(0.0, 1.0) * 0.55;
+        // The blade's path, fading out towards both ends.
+        let glint = ((2.0 - cut.abs()).clamp(0.0, 1.0)) * (1.0 - (2.0 * p.x / w as f32 - 1.0).abs().powi(3)).max(0.0);
+        let mut a = edge.max(shadow);
+        let mut rgb = ink.lerp(c, fill);
+        rgb = rgb.lerp(col(0xFFF6DC), glint);
+        a = a.max(glint);
+        out.extend_from_slice(&[rgb.x as u8, rgb.y as u8, rgb.z as u8, (a * 255.0) as u8]);
+    } }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::Stamped;
+    fn temp(name: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("cutaway-test-{}-{name}", std::process::id())); let _ = std::fs::remove_dir_all(&d); d }
+    #[test]
+    fn save_round_trip() {
+        let d = temp("round");
+        assert!(load(&d).is_none(), "no folder yet");
+        let mut game = Game::new(42);
+        for i in 0..25 { let Some((era, action)) = game.solve() else { break }; game.apply(&Stamped { t: 1 + i * 300, era, action }); }
+        let save = Save { version: SAVE_VERSION, era: Era::Archivist, online: true, room: false, game };
+        store(&d, &save).unwrap();
+        store(&d, &save).unwrap(); // overwriting works too
+        assert_eq!(load(&d), Some(save));
+        assert!(!d.join("save.json.new").exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn broken_saves_are_set_aside() {
+        let d = temp("bad");
+        std::fs::create_dir_all(&d).unwrap();
+        let old = serde_json::to_string(&Save { version: 0, era: Era::Curator, online: false, room: false, game: Game::new(1) }).unwrap();
+        for bad in ["", "{", "null", "{\"version\":1}", "\u{0}\u{1}", old.as_str(), &old[..old.len() / 2]] {
+            std::fs::write(save_path(&d), bad).unwrap();
+            assert!(load(&d).is_none());
+            assert!(!save_path(&d).exists());
+            assert_eq!(std::fs::read(d.join("save.json.bad")).unwrap(), bad.as_bytes());
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn finished_games_are_not_continued() {
+        let d = temp("done");
+        let mut game = Game::new(3);
+        game.chapter = Chapter::Victory;
+        store(&d, &Save { version: SAVE_VERSION, era: Era::Curator, online: false, room: false, game }).unwrap();
+        assert!(load(&d).is_none());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn seeds() { assert_eq!(seed_from(" 123 "), 123); assert_eq!(seed_from("Goose"), seed_from("goose")); assert_ne!(seed_from("goose"), seed_from("pigeon")); }
+}

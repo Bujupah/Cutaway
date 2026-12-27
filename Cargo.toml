@@ -1,0 +1,35 @@
+[package]
+name = "Cutaway"
+version = "0.1.0"
+edition = "2024"
+description = "Cutaway: a two-player, two-era co-op puzzle game"
+
+[workspace]
+members = ["sim", "server"]
+
+[dependencies]
+cutaway-sim = { path = "sim" }
+# Join codes: a WebSocket to `server/`, with TLS for wss:// addresses. rustls is listed to name its crypto backend.
+tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+bevy = { version = "0.20.1", features = ["mesh_picking", "wav", "bevy_settings"] }
+lightyear = { version = "0.31.0", default-features = false, features = ["std", "client", "server", "udp", "netcode"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+cutaway-server = { path = "server" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+
+# Keep our own code quick to compile but run dependencies at full speed.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

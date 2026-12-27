@@ -1,0 +1,571 @@
+//! In-game HUD: era badge, chapter gears, inventory, toasts, banners, control hints, chat. (Owner: hud agent.)
+use super::{focus::{Btn, Focus, Pressed}, theme::{self, BRASS, CARD, INK, PAPER}};
+use crate::{bridge::{camera::CamRig, input::{Act, Controls, key_for}}, core::*, face::GlyphIcons, net::NetStatus, palette::hex, settings::Settings, sim::*};
+use bevy::{input_focus::{FocusCause, InputFocus, tab_navigation::TabIndex}, picking::hover::Hovered, prelude::*, settings::SaveSettingsDeferred, text::{EditableText, LetterSpacing, TextCursorStyle}, ui_widgets::TextInput};
+
+const CREAM: Color = Color::srgb(1.0, 0.86, 0.56);
+const COOL: Color = Color::srgb(0.72, 0.90, 0.90);
+const BUBBLE_SECS: f32 = 8.0;
+
+/// Everything said this session, oldest first. Cleared on `GameReset`.
+#[derive(Resource, Default)] pub struct ChatLog { pub lines: Vec<(Era, String)> }
+/// Hover/focus tooltip for any HUD element.
+#[derive(Component, Clone, PartialEq, Default)] pub struct Tip { pub title: String, pub body: String }
+/// Opacity of a whole UI subtree, 0..=1.
+#[derive(Component)] pub struct Fade(pub f32);
+#[derive(Component, Clone, Copy)] struct BaseAlpha { bg: f32, border: f32, text: f32, image: f32 }
+
+#[derive(Component)] struct Left;
+#[derive(Component)] struct Right;
+#[derive(Component)] struct Lane;
+#[derive(Component)] struct Notice;
+#[derive(Component)] struct Strip;
+#[derive(Component)] struct Hints;
+#[derive(Component)] struct Bubbles;
+#[derive(Component)] struct TipBox;
+#[derive(Component)] struct Slot(Item);
+/// Toasts, banners, bubbles: slide in, stay, fade out.
+#[derive(Component)] struct Life { age: f32, secs: f32, slide: Vec2 }
+#[derive(Component)] struct Toast(String);
+#[derive(Component)] struct Bubble;
+/// Overshooting scale-in, `delay` seconds from now.
+#[derive(Component)] struct Pop(f32);
+/// A gear turning at `dir` radians per second from `phase`.
+#[derive(Component)] struct Gear { dir: f32, phase: f32 }
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)] enum HudBtn { Mute, Journal, Chat, Pause, Swap }
+#[derive(Component)] struct Count(HudBtn);
+#[derive(Component)] struct Slash;
+#[derive(Component)] struct ChatRoot;
+#[derive(Component)] struct ChatHistory;
+#[derive(Component)] struct ChatInput;
+#[derive(Component)] struct ChatPlaceholder;
+#[derive(Component, Clone, Copy)] enum ChatBtn { Quick(u8), Send, Close }
+
+#[derive(Resource, Default)] struct Seen { journal: [usize; 2], chat: usize }
+#[derive(Resource, Default)] struct HintState { used: [bool; 6], t: f32, fresh: bool }
+/// Gear flourish: extra speed that decays, and the angle so far.
+#[derive(Resource, Default)] struct Spin { angle: f32, boost: f32 }
+/// Newly received item whose tooltip shows by itself for a moment.
+#[derive(Resource, Default)] struct Fresh(Option<(Item, f32)>);
+/// The overlay when this frame began: shortcuts only act if nobody else has already reacted to the same key.
+#[derive(Resource, Default)] struct AtStart(Overlay);
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<ChatLog>().init_resource::<Seen>().init_resource::<HintState>().init_resource::<Spin>().init_resource::<Fresh>().init_resource::<AtStart>()
+        .add_systems(OnEnter(AppState::Playing), setup)
+        .add_systems(First, |ov: Res<Overlay>, mut a: ResMut<AtStart>| if a.0 != *ov { a.0 = ov.clone(); })
+        .add_systems(PostUpdate, shortcuts.run_if(in_state(AppState::Playing)))
+        .add_systems(Update, (reset, chat_close).in_set(Flow::React))
+        .add_systems(Update, ((buttons, left, right, inventory, effects, notice, hints).chain(), (chat_ui, chat_input, chat_history).chain(), (tips, gears).chain()).chain().in_set(Flow::React).after(reset).run_if(in_state(AppState::Playing)))
+        .add_systems(Update, (lives, pops, fade).chain().in_set(Flow::React).after(tips).after(gears));
+}
+
+// ---- small builders ----
+
+/// Short display name of a key: "KeyQ" -> "Q".
+pub fn key_name(k: KeyCode) -> String {
+    let s = format!("{k:?}");
+    let s = s.strip_prefix("Key").or(s.strip_prefix("Digit")).or(s.strip_prefix("Arrow")).unwrap_or(&s);
+    match s { "Escape" => "Esc".into(), "ControlLeft" | "ControlRight" => "Ctrl".into(), "ShiftLeft" | "ShiftRight" => "Shift".into(), "AltLeft" | "AltRight" => "Alt".into(), s => s.into() }
+}
+pub fn chapter_numeral(c: Chapter) -> &'static str { match c { Chapter::Study => "I", Chapter::Clocktower => "II", _ => "III" } }
+pub fn chapter_name(c: Chapter) -> &'static str { match c { Chapter::Study => "The Study", Chapter::Clocktower => "The Clocktower Workshop", _ => "The Observatory" } }
+fn chapter_quip(c: Chapter) -> &'static str { match c { Chapter::Study => "Two eras, one house, no supervision.", Chapter::Clocktower => "Mind the stairs. They were built by an optimist.", _ => "The stars are in order. The pigeon is not." } }
+fn enigma_name(id: &str) -> &'static str { match id {
+    "E1.1" => "The Ticket, Reunited", "E1.2" => "Soot and Breakers", "E1.3" => "The Crow's Password", "E1.4" => "Two Levers, One Moment",
+    "E2.1" => "The Seventy-Year Draw", "E2.2" => "The Calcified Cog", "E2.3" => "Dentistry by Oscilloscope", "E2.4" => "The Hymn by Telegraph",
+    "E3.1" => "The Heavens, Arranged", "E3.2" => "The Party Line", "E3.3" => "The Vault", _ => "Something Clever" } }
+fn era_color(e: Era) -> Color { match e { Era::Curator => CREAM, Era::Archivist => COOL } }
+/// Dark rounded plate everything on the HUD sits on, so it reads over any room.
+fn plate(pad: f32) -> impl Bundle {
+    (Pickable::IGNORE, Node { padding: UiRect::axes(Val::Rem(pad), Val::Rem(pad * 0.5)), column_gap: Val::Rem(0.4), align_items: AlignItems::Center, border: UiRect::all(px(1)), border_radius: BorderRadius::all(Val::Rem(0.7)), ..default() }, BackgroundColor(CARD), BorderColor::all(BRASS.with_alpha(0.55)))
+}
+/// Little key cap.
+pub fn keycap(label: impl Into<String>) -> impl Bundle {
+    (Pickable::IGNORE, Node { padding: UiRect::axes(Val::Rem(0.35), Val::Rem(0.08)), border: UiRect { left: px(1), right: px(1), top: px(1), bottom: px(3) }, border_radius: BorderRadius::all(Val::Rem(0.3)), justify_content: JustifyContent::Center, min_width: Val::Rem(1.3), flex_shrink: 0.0, ..default() }, BorderColor::all(PAPER.with_alpha(0.75)), BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.1)), children![(Pickable::IGNORE, theme::text(label, 0.65, PAPER), TextLayout::no_wrap())])
+}
+fn abs(left: Val, top: Val, w: Val, h: Val) -> Node { Node { position_type: PositionType::Absolute, left, top, width: w, height: h, ..default() } }
+fn centred(w: f32, h: f32) -> Node { abs(percent(50.0 - w / 2.0), percent(50.0 - h / 2.0), percent(w), percent(h)) }
+
+/// A gear drawn from four crossed bars, a disc and a hub showing a numeral or a tick.
+fn gear(p: &mut ChildSpawnerCommands, icons: &GlyphIcons, size: f32, i: usize, progress: usize) {
+    let (body, done, now) = (if i < progress { BRASS } else if i == progress { CREAM } else { Color::srgb(0.36, 0.42, 0.45) }, i < progress, i == progress);
+    p.spawn((Pickable::IGNORE, Node { width: Val::Rem(size), height: Val::Rem(size), margin: UiRect::left(Val::Rem(if i == 0 { 0.0 } else { -0.15 * size })), flex_shrink: 0.0, ..default() })).with_children(|p| {
+        let phase = if i % 2 == 0 { 0.0 } else { std::f32::consts::PI / 8.0 };
+        p.spawn((Pickable::IGNORE, centred(100.0, 100.0), Gear { dir: if i % 2 == 0 { 1.0 } else { -1.0 }, phase }, UiTransform::from_rotation(Rot2::radians(phase)))).with_children(|p| {
+            for k in 0..4 { p.spawn((Pickable::IGNORE, Node { border_radius: BorderRadius::all(percent(20)), ..centred(100.0, 20.0) }, BackgroundColor(body), UiTransform::from_rotation(Rot2::degrees(45.0 * k as f32)))); }
+            p.spawn((Pickable::IGNORE, Node { border_radius: BorderRadius::MAX, ..centred(76.0, 76.0) }, BackgroundColor(body)));
+        });
+        p.spawn((Pickable::IGNORE, Node { border_radius: BorderRadius::MAX, align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..centred(54.0, 54.0) }, BackgroundColor(INK))).with_children(|p| {
+            if done { p.spawn((Pickable::IGNORE, theme::icon(icons.get(Glyph::Check), size * 0.42, BRASS))); }
+            else { p.spawn((Pickable::IGNORE, theme::text(["I", "II", "III"][i.min(2)], size * 0.26, if now { CREAM } else { Color::srgb(0.68, 0.74, 0.77) }))); }
+        });
+    });
+}
+fn gears(time: Res<Time>, set: Res<Settings>, mut spin: ResMut<Spin>, mut q: Query<(&Gear, &mut UiTransform)>) {
+    let dt = time.delta_secs();
+    if set.reduce_motion { return; }
+    spin.boost *= (-1.2 * dt).exp();
+    let speed = 0.18 + spin.boost;
+    spin.angle = (spin.angle + speed * dt) % std::f32::consts::TAU;
+    for (g, mut t) in &mut q { t.rotation = Rot2::radians(g.phase + g.dir * spin.angle); }
+}
+
+/// Brass pocket watch (1924) or LCD label (1994), with the role on a name plate.
+fn badge(p: &mut ChildSpawnerCommands, era: Era) {
+    p.spawn((Pickable::IGNORE, Node { align_items: AlignItems::Center, ..default() }, Pop(0.0))).with_children(|p| match era {
+        Era::Curator => {
+            p.spawn((Pickable::IGNORE, ZIndex(1), Node { width: Val::Rem(3.2), height: Val::Rem(3.2), margin: UiRect::top(Val::Rem(0.45)), ..default() })).with_children(|p| {
+                // Bow and crown, then case and dial.
+                p.spawn((Pickable::IGNORE, Node { border: UiRect::all(Val::Rem(0.14)), border_radius: BorderRadius::MAX, ..abs(Val::Rem(1.15), Val::Rem(-0.75), Val::Rem(0.9), Val::Rem(0.9)) }, BorderColor::all(hex(0xB07C22))));
+                p.spawn((Pickable::IGNORE, Node { border_radius: BorderRadius::all(Val::Rem(0.12)), ..abs(Val::Rem(1.3), Val::Rem(-0.2), Val::Rem(0.6), Val::Rem(0.4)) }, BackgroundColor(hex(0xB07C22))));
+                p.spawn((Pickable::IGNORE, Node { border: UiRect::all(Val::Rem(0.1)), border_radius: BorderRadius::MAX, ..centred(100.0, 100.0) }, BackgroundColor(BRASS), BorderColor::all(hex(0x8A5E14))));
+                p.spawn((Pickable::IGNORE, Node { border: UiRect::all(px(1)), border_radius: BorderRadius::MAX, align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..centred(78.0, 78.0) }, BackgroundColor(PAPER), BorderColor::all(hex(0x8A5E14)))).with_children(|p| {
+                    for k in 0..12 {
+                        let (s, c) = (k as f32 * std::f32::consts::TAU / 12.0).sin_cos();
+                        let (w, h) = if k % 3 == 0 { (6.0, 6.0) } else { (3.5, 3.5) };
+                        p.spawn((Pickable::IGNORE, Node { border_radius: BorderRadius::MAX, ..abs(percent(50.0 + s * 42.0 - w / 2.0), percent(50.0 - c * 42.0 - h / 2.0), percent(w), percent(h)) }, BackgroundColor(INK)));
+                    }
+                    p.spawn((Pickable::IGNORE, theme::text("1924", 0.68, INK)));
+                });
+            });
+            p.spawn((Pickable::IGNORE, Node { padding: UiRect { left: Val::Rem(1.3), right: Val::Rem(0.9), top: Val::Rem(0.25), bottom: Val::Rem(0.25) }, margin: UiRect { left: Val::Rem(-0.9), top: Val::Rem(0.45), ..default() }, border: UiRect::all(px(1)), border_radius: BorderRadius { top_right: CornerRadius { x: Val::Rem(1.1), y: Val::Rem(0.8) }, bottom_right: CornerRadius { x: Val::Rem(1.1), y: Val::Rem(0.8) }, ..default() }, ..default() }, BackgroundColor(CARD), BorderColor::all(BRASS)))
+                .with_child((Pickable::IGNORE, theme::text(era.title(), 0.95, CREAM), TextLayout::no_wrap()));
+        }
+        Era::Archivist => {
+            p.spawn((Pickable::IGNORE, Node { padding: UiRect::all(Val::Rem(0.28)), column_gap: Val::Rem(0.5), align_items: AlignItems::Center, border: UiRect { bottom: px(3), ..UiRect::all(px(1)) }, border_radius: BorderRadius::all(Val::Rem(0.35)), ..default() }, BackgroundColor(hex(0x2A3135)), BorderColor::all(hex(0x7F8E93)))).with_children(|p| {
+                p.spawn((Pickable::IGNORE, Node { padding: UiRect::axes(Val::Rem(0.45), Val::Rem(0.1)), border: UiRect { top: px(3), left: px(2), ..default() }, border_radius: BorderRadius::all(Val::Rem(0.15)), ..default() }, BackgroundColor(hex(0xA9BC98)), BorderColor::all(hex(0x7C8F6E)))).with_children(|p| {
+                    // Unlit segments behind the lit ones.
+                    p.spawn((Pickable::IGNORE, theme::text("1994", 1.5, hex(0x1D2A1C)), LetterSpacing::Rem(0.06)));
+                    p.spawn((Pickable::IGNORE, theme::text("8888", 1.5, hex(0x1D2A1C).with_alpha(0.12)), LetterSpacing::Rem(0.06), abs(Val::Rem(0.45), Val::Rem(0.1), Val::Auto, Val::Auto)));
+                });
+                p.spawn((Pickable::IGNORE, Node { flex_direction: FlexDirection::Column, padding: UiRect::right(Val::Rem(0.5)), ..default() })).with_children(|p| {
+                    p.spawn((Pickable::IGNORE, theme::text("USER", 0.5, COOL.with_alpha(0.85)), LetterSpacing::Rem(0.08)));
+                    p.spawn((Pickable::IGNORE, theme::text(era.title().to_uppercase(), 0.78, COOL), TextLayout::no_wrap()));
+                });
+            });
+        }
+    });
+}
+
+// ---- layout ----
+
+fn setup(mut commands: Commands, s: Res<Session>, mut hint: ResMut<HintState>, icons: Res<GlyphIcons>, set: Res<Settings>) {
+    let root = |z: i32| (DespawnOnExit(AppState::Playing), Pickable::IGNORE, GlobalZIndex(z));
+    let gap = Val::Rem(0.7);
+    commands.spawn((Left, root(10), Node { position_type: PositionType::Absolute, left: gap, top: gap, flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart, row_gap: Val::Rem(0.45), ..default() }));
+    commands.spawn((Right, root(10), Node { position_type: PositionType::Absolute, right: gap, top: gap, column_gap: Val::Rem(0.35), ..default() })).with_children(|p| {
+        for b in [HudBtn::Mute, HudBtn::Journal, HudBtn::Chat, HudBtn::Pause] {
+            p.spawn((b, Tip::default(), hud_btn(0.0, 2.5))).with_children(|p| {
+                match b {
+                    // Speech bubble: no such glyph, so it is drawn.
+                    HudBtn::Chat => { p.spawn((Pickable::IGNORE, Node { width: Val::Rem(1.45), height: Val::Rem(1.05), margin: UiRect::bottom(Val::Rem(0.15)), border_radius: BorderRadius { bottom_left: CornerRadius::circular(Val::Rem(0.05)), ..BorderRadius::all(Val::Rem(0.4)) }, align_items: AlignItems::Center, justify_content: JustifyContent::Center, column_gap: Val::Rem(0.14), ..default() }, BackgroundColor(PAPER))).with_children(|p| for _ in 0..3 { p.spawn((Pickable::IGNORE, Node { width: Val::Rem(0.2), height: Val::Rem(0.2), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(INK))); }); }
+                    b => { p.spawn((Pickable::IGNORE, theme::icon(icons.get(match b { HudBtn::Mute => Glyph::Speaker, HudBtn::Journal => Glyph::Book, _ => Glyph::Pause }), 1.5, PAPER))); }
+                }
+                if b == HudBtn::Mute { p.spawn((Slash, Pickable::IGNORE, Node { border: UiRect::all(px(1)), border_radius: BorderRadius::MAX, ..centred(92.0, 12.0) }, BackgroundColor(CREAM), BorderColor::all(INK), UiTransform::from_rotation(Rot2::degrees(-45.0)), Visibility::Hidden)); }
+                if matches!(b, HudBtn::Journal | HudBtn::Chat) {
+                    p.spawn((Count(b), Pickable::IGNORE, Node { position_type: PositionType::Absolute, right: Val::Rem(-0.35), bottom: Val::Rem(-0.35), min_width: Val::Rem(1.05), height: Val::Rem(1.05), padding: UiRect::horizontal(Val::Rem(0.2)), border_radius: BorderRadius::MAX, border: UiRect::all(px(1)), align_items: AlignItems::Center, justify_content: JustifyContent::Center, display: Display::None, ..default() }, BackgroundColor(BRASS), BorderColor::all(INK)))
+                        .with_child((Pickable::IGNORE, theme::text("", 0.6, INK)));
+                }
+            });
+        }
+    });
+    commands.spawn((Lane, root(58), Node { position_type: PositionType::Absolute, left: px(0), right: px(0), top: gap, flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Rem(0.35), ..default() }))
+        .with_child((Notice, Pickable::IGNORE, Node::default()));
+    commands.spawn((Strip, root(10), Node { position_type: PositionType::Absolute, left: px(0), right: px(0), bottom: gap, justify_content: JustifyContent::Center, column_gap: Val::Rem(0.4), ..default() }));
+    commands.spawn((Hints, root(9), Node { position_type: PositionType::Absolute, right: gap, bottom: gap, flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Rem(0.3), ..default() }));
+    commands.spawn((Bubbles, root(57), Node { position_type: PositionType::Absolute, left: gap, bottom: gap, flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart, row_gap: Val::Rem(0.4), max_width: Val::Rem(17.0), ..default() }));
+    commands.spawn((TipBox, root(80), Visibility::Hidden, Node { position_type: PositionType::Absolute, max_width: Val::Rem(17.0), padding: UiRect::axes(Val::Rem(0.7), Val::Rem(0.45)), border: UiRect::all(px(1)), border_radius: BorderRadius::all(Val::Rem(0.5)), flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.15), ..default() }, BackgroundColor(CARD.with_alpha(0.98)), BorderColor::all(BRASS))).with_children(|p| {
+        p.spawn((Pickable::IGNORE, theme::text("", 0.8, CREAM)));
+        p.spawn((Pickable::IGNORE, theme::text("", 0.7, PAPER)));
+    });
+    // Opening title and control hints only for a new game, not when continuing or joining halfway.
+    let untouched = s.game.chapter == Chapter::Study && s.game.journal.iter().all(|j| j.is_empty());
+    hint.fresh = untouched;
+    if untouched && !s.live { title_card(&mut commands, &icons, Chapter::Study, &set); }
+}
+/// Compact square-ish HUD button.
+fn hud_btn(pad_x: f32, w: f32) -> impl Bundle {
+    (Btn::default(), Node { min_width: Val::Rem(w), height: Val::Rem(2.5), padding: UiRect::horizontal(Val::Rem(pad_x)), column_gap: Val::Rem(0.4), align_items: AlignItems::Center, justify_content: JustifyContent::Center, border: UiRect::all(px(2)), border_radius: BorderRadius::all(Val::Rem(0.75)), ..default() }, BackgroundColor(CARD), BorderColor::all(BRASS))
+}
+
+/// Badge, chapter gears, and either the era swap button (Solo) or the partner's status.
+fn left(mut commands: Commands, s: Res<Session>, set: Res<Settings>, icons: Res<GlyphIcons>, net: Res<NetStatus>, root: Query<Entity, With<Left>>, added: Query<(), Added<Left>>, mut last: Local<Option<(Era, usize, Mode, bool, KeyCode, NetStatus)>>) {
+    let key = (s.era, s.game.progress(), s.mode, s.partner, key_for(Act::SwapEra, &set.bindings), net.clone());
+    if added.is_empty() && last.as_ref() == Some(&key) { return; }
+    let Ok(root) = root.single() else { return };
+    let other = s.era.other();
+    commands.entity(root).despawn_children().with_children(|p| {
+        badge(p, s.era);
+        p.spawn((Pickable::IGNORE, Node { column_gap: Val::Rem(0.4), align_items: AlignItems::Center, ..default() })).with_children(|p| {
+            let ch = s.game.chapter;
+            p.spawn((plate(0.45), Hovered::default(), Tip { title: format!("Chapter {}", chapter_numeral(ch)), body: format!("{}. {} of 3 chapters finished.", chapter_name(ch), s.game.progress()) })).insert(Pickable { should_block_lower: false, is_hoverable: true })
+                .with_child((Pickable::IGNORE, Node { align_items: AlignItems::Center, ..default() })).with_children(|p| for i in 0..3 { gear(p, &icons, 1.9, i, s.game.progress()); });
+            if s.mode == Mode::Solo {
+                p.spawn((HudBtn::Swap, hud_btn(0.6, 2.5), Tip { title: format!("Visit {}", other.year()), body: format!("Be {} for a while.", other.title()) })).with_children(|p| {
+                    p.spawn((Pickable::IGNORE, theme::icon(icons.get(Glyph::Hourglass), 1.2, era_color(other))));
+                    p.spawn((Pickable::IGNORE, theme::text(other.year(), 0.85, era_color(other))));
+                    p.spawn(keycap(key_name(key.4)));
+                });
+            } else {
+                let (g, t) = if s.partner { (Glyph::Check, format!("{} is here", other.title())) } else { (Glyph::Hourglass, format!("{} is away", other.title())) };
+                p.spawn(plate(0.6)).with_children(|p| {
+                    p.spawn((Pickable::IGNORE, theme::icon(icons.get(g), 1.1, era_color(other))));
+                    p.spawn((Pickable::IGNORE, theme::text(t, 0.7, PAPER), TextLayout::no_wrap()));
+                });
+            }
+        });
+    });
+    *last = Some(key);
+}
+
+/// Mute slash, unread counters and tooltips of the top-right buttons.
+fn right(s: Res<Session>, set: Res<Settings>, ov: Res<Overlay>, log: Res<ChatLog>, mut seen: ResMut<Seen>, mut slash: Query<&mut Visibility, With<Slash>>, mut tips: Query<(&HudBtn, &mut Tip, &mut Btn)>, mut counts: Query<(&Count, &mut Node, &Children)>, mut text: Query<&mut Text>) {
+    let e = s.era.idx();
+    if *ov == Overlay::Journal { seen.journal[e] = s.game.journal[e].len(); }
+    if *ov == Overlay::Chat { seen.chat = log.lines.len(); }
+    for mut v in &mut slash { v.set_if_neq(if set.muted { Visibility::Inherited } else { Visibility::Hidden }); }
+    for (c, mut n, kids) in &mut counts {
+        let k = if c.0 == HudBtn::Journal { s.game.journal[e].len().saturating_sub(seen.journal[e]) } else { log.lines.len().saturating_sub(seen.chat) };
+        let d = if k > 0 { Display::Flex } else { Display::None };
+        if n.display != d { n.display = d; }
+        if k > 0 { for c in kids { if let Ok(mut t) = text.get_mut(*c) { let l = if k > 9 { "9+".into() } else { k.to_string() }; if t.0 != l { t.0 = l; } } } }
+    }
+    let k = |a| key_name(key_for(a, &set.bindings));
+    for (b, mut t, mut btn) in &mut tips {
+        let (title, body, on) = match b {
+            HudBtn::Mute => if set.muted { ("Sound is off".to_string(), "Blissful silence. Click to regret it.", true) } else { ("Sound is on".into(), "Click to mute.", false) },
+            HudBtn::Journal => (format!("Clue journal ({})", k(Act::Journal)), "Everything you noticed, in better handwriting.", *ov == Overlay::Journal),
+            HudBtn::Chat => (format!("Chat ({})", k(Act::Chat)), if s.mode == Mode::Solo { "Talk to yourself, across seventy years." } else { "Shout across seventy years." }, *ov == Overlay::Chat),
+            HudBtn::Pause => (format!("Pause ({})", k(Act::Pause)), if s.mode == Mode::Solo { "Time can wait. It usually does." } else { "Your colleague carries on without you." }, *ov == Overlay::Pause),
+            HudBtn::Swap => continue,
+        };
+        t.set_if_neq(Tip { title, body: body.into() });
+        if btn.on != on { btn.on = on; }
+    }
+}
+
+/// Item cards of the viewed era. New arrivals pop.
+fn inventory(mut commands: Commands, s: Res<Session>, icons: Res<GlyphIcons>, set: Res<Settings>, mut fresh: ResMut<Fresh>, root: Query<Entity, With<Strip>>, added: Query<(), Added<Strip>>, mut last: Local<Option<(Era, Chapter, Vec<Item>, bool)>>) {
+    let key = (s.era, s.game.chapter, s.game.inv[s.era.idx()].clone(), set.high_contrast);
+    if added.is_empty() && last.as_ref() == Some(&key) { return; }
+    let Ok(root) = root.single() else { return };
+    let known = last.take().filter(|l| added.is_empty() && l.0 == key.0 && l.1 == key.1).map(|l| l.2);
+    let ellipse = CornerRadius { x: Val::Rem(1.7), y: Val::Rem(1.15) };
+    let radius = BorderRadius { top_left: ellipse, top_right: ellipse, bottom_left: ellipse, bottom_right: ellipse };
+    let node = Node { width: Val::Rem(3.7), height: Val::Rem(2.9), border: UiRect::all(px(2)), border_radius: radius, align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
+    commands.entity(root).despawn_children().with_children(|p| {
+        for i in 0..key.2.len().max(3) {
+            let Some(&item) = key.2.get(i) else {
+                p.spawn((Pickable::IGNORE, node.clone(), BackgroundColor(CARD.with_alpha(0.42)), BorderColor::all(PAPER.with_alpha(0.35)))).with_child((Pickable::IGNORE, Node { width: Val::Rem(0.35), height: Val::Rem(0.35), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(PAPER.with_alpha(0.35))));
+                continue;
+            };
+            let mut slot = p.spawn((Slot(item), Btn::default(), Tip { title: item.name().into(), body: item.blurb().into() }, node.clone(), BackgroundColor(CARD), BorderColor::all(if key.3 { Color::WHITE } else { BRASS })));
+            slot.with_child((Pickable::IGNORE, theme::icon(icons.get(item.glyph()), 2.0, if key.3 { Color::WHITE } else { era_color(key.0) })));
+            // The two ticket halves and the three keys share a glyph: letter them.
+            let letter = match item { Item::TicketLeft => "L", Item::TicketRight => "R", Item::Chronokey => "C", Item::PendulumKey => "P", Item::FuseKey => "F", _ => "" };
+            if !letter.is_empty() { slot.with_child((Pickable::IGNORE, theme::text(letter, 0.6, PAPER), Node { position_type: PositionType::Absolute, right: Val::Rem(0.55), bottom: Val::Rem(0.15), ..default() })); }
+            if known.as_ref().is_some_and(|k| !k.contains(&item)) { slot.insert(Pop(0.0)); fresh.0 = Some((item, 4.0)); }
+        }
+    });
+    *last = Some(key);
+}
+
+// ---- messages from the simulation ----
+
+fn effects(mut commands: Commands, mut fx: MessageReader<Fx>, s: Res<Session>, set: Res<Settings>, icons: Res<GlyphIcons>, ov: Res<Overlay>, mut log: ResMut<ChatLog>, mut spin: ResMut<Spin>, lane: Query<Entity, With<Lane>>, bubbles: Query<(Entity, Option<&Children>), With<Bubbles>>, mut toasts: Query<(Entity, &Toast, &mut Life)>, alive: Query<(), With<Bubble>>) {
+    let Ok(lane) = lane.single() else { return };
+    for Fx(e) in fx.read() {
+        match e {
+            Effect::Toast { era, text } if *era == s.era || s.mode == Mode::Solo => {
+                let secs = (text.chars().count() as f32 / 14.0 + 1.2).max(2.6);
+                if let Some((_, _, mut l)) = toasts.iter_mut().find(|t| t.1.0 == *text) { l.age = l.age.min(0.3); continue; }
+                let mut old: Vec<_> = toasts.iter().map(|t| (t.2.age, t.0)).collect();
+                old.sort_by(|a, b| b.0.total_cmp(&a.0));
+                if old.len() >= 3 { commands.entity(old[0].1).try_despawn(); }
+                let here = *era == s.era;
+                let id = commands.spawn((Toast(text.clone()), Life { age: 0.0, secs, slide: vec2(0.0, -1.0) }, Fade(0.0), plate(0.8))).with_children(|p| {
+                    // In Solo the other era's news is labelled, not hidden.
+                    if !here { p.spawn((Pickable::IGNORE, Node { padding: UiRect::axes(Val::Rem(0.35), Val::Rem(0.05)), border_radius: BorderRadius::all(Val::Rem(0.25)), flex_shrink: 0.0, ..default() }, BackgroundColor(era_color(*era)))).with_child((Pickable::IGNORE, theme::text(format!("In {}", era.year()), 0.65, INK), TextLayout::no_wrap())); }
+                    p.spawn((Pickable::IGNORE, theme::text(text.clone(), 0.8, PAPER), TextLayout::justify(Justify::Center), Node { max_width: Val::Rem(25.0), ..default() }));
+                }).id();
+                commands.entity(lane).add_child(id);
+            }
+            Effect::Solved(id) => {
+                spin.boost = 5.0;
+                let b = commands.spawn((Life { age: 0.0, secs: 3.6, slide: vec2(0.0, -2.0) }, Fade(0.0), Pop(0.0), Pickable::IGNORE, Node { padding: UiRect::axes(Val::Rem(1.2), Val::Rem(0.5)), column_gap: Val::Rem(0.9), align_items: AlignItems::Center, border: UiRect::all(px(2)), border_radius: BorderRadius::all(Val::Rem(1.4)), ..default() }, BackgroundColor(CARD), BorderColor::all(BRASS))).with_children(|p| {
+                    gear(p, &icons, 2.1, 0, 1);
+                    p.spawn((Pickable::IGNORE, Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() })).with_children(|p| {
+                        p.spawn((Pickable::IGNORE, theme::text("ENIGMA SOLVED", 0.65, BRASS), LetterSpacing::Rem(0.14)));
+                        p.spawn((Pickable::IGNORE, theme::text(enigma_name(id), 1.15, PAPER), TextLayout::justify(Justify::Center)));
+                    });
+                    gear(p, &icons, 2.1, 0, 1);
+                }).id();
+                commands.entity(lane).insert_children(0, &[b]);
+            }
+            Effect::Sent { item } => {
+                // The card floats up and away.
+                commands.spawn((DespawnOnExit(AppState::Playing), Pickable::IGNORE, GlobalZIndex(11), Life { age: 0.0, secs: 1.4, slide: vec2(0.0, 0.0) }, Fade(1.0), Rising, Node { position_type: PositionType::Absolute, left: percent(50), margin: UiRect::left(Val::Rem(-1.2)), bottom: Val::Rem(3.2), ..default() }))
+                    .with_child((Pickable::IGNORE, theme::icon(icons.get(item.glyph()), 2.4, BRASS)));
+            }
+            Effect::ChapterDone(c) => { spin.boost = 8.0; if let Some(n) = match c { Chapter::Study => Some(Chapter::Clocktower), Chapter::Clocktower => Some(Chapter::Observatory), _ => None } { title_card(&mut commands, &icons, n, &set); } }
+            Effect::Chat { from, text } => {
+                log.lines.push((*from, text.clone()));
+                if *ov == Overlay::Chat { continue; }
+                let Ok((root, kids)) = bubbles.single() else { continue };
+                let shown: Vec<Entity> = kids.map(|k| k.iter().filter(|e| alive.contains(*e)).collect()).unwrap_or_default();
+                if shown.len() >= 3 { commands.entity(shown[0]).try_despawn(); }
+                let id = commands.spawn((Bubble, Life { age: 0.0, secs: BUBBLE_SECS, slide: vec2(-1.5, 0.0) }, Fade(0.0), Pickable::IGNORE, Node::default())).with_children(|p| speech(p, &icons, *from, text, *from == s.era)).id();
+                commands.entity(root).add_child(id);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One chat bubble: cream paper for 1924, terminal grey for 1994, always with the sender's name.
+fn speech(p: &mut ChildSpawnerCommands, icons: &GlyphIcons, from: Era, text: &str, me: bool) {
+    let (bg, line) = match from { Era::Curator => (PAPER, hex(0xB07C22)), Era::Archivist => (hex(0xCFE0DF), hex(0x3F6B6E)) };
+    let r = CornerRadius::circular(Val::Rem(if from == Era::Curator { 0.9 } else { 0.35 }));
+    p.spawn((Pickable::IGNORE, Node { flex_direction: FlexDirection::Column, padding: UiRect::axes(Val::Rem(0.75), Val::Rem(0.35)), border: UiRect::all(px(2)), border_radius: BorderRadius { top_left: r, top_right: r, bottom_right: r, bottom_left: CornerRadius::circular(px(2)) }, max_width: Val::Rem(17.0), ..default() }, BackgroundColor(bg), BorderColor::all(line))).with_children(|p| {
+        p.spawn((Pickable::IGNORE, theme::text(format!("{}{}, {}", from.title(), if me { " (you)" } else { "" }, from.year()), 0.6, hex(0x4A3A1C))));
+        p.spawn((Pickable::IGNORE, Node { column_gap: Val::Rem(0.4), align_items: AlignItems::Center, ..default() })).with_children(|p| {
+            if let Some((g, _)) = QUICK_CHAT.iter().find(|q| q.1 == text) { p.spawn((Pickable::IGNORE, theme::icon(icons.get(*g), 1.2, INK))); }
+            p.spawn((Pickable::IGNORE, theme::text(text, 0.85, INK), TextLayout::linebreak(LineBreak::WordOrCharacter)));
+        });
+    });
+}
+
+fn title_card(commands: &mut Commands, icons: &GlyphIcons, c: Chapter, set: &Settings) {
+    let progress = match c { Chapter::Study => 0, Chapter::Clocktower => 1, _ => 2 };
+    commands.spawn((DespawnOnExit(AppState::Playing), Pickable::IGNORE, GlobalZIndex(65), Life { age: -0.2, secs: 5.0, slide: Vec2::ZERO }, Fade(0.0), Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() })).with_children(|p| {
+        p.spawn((Pickable::IGNORE, Node { width: percent(100), padding: UiRect::axes(Val::Rem(1.0), Val::Rem(1.6)), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Rem(0.35), border: UiRect::vertical(px(2)), ..default() }, BackgroundColor(INK.with_alpha(if set.high_contrast { 1.0 } else { 0.9 })), BorderColor::all(BRASS))).with_children(|p| {
+            p.spawn((Pickable::IGNORE, Node { margin: UiRect::bottom(Val::Rem(0.4)), ..default() })).with_children(|p| for i in 0..3 { gear(p, icons, 2.8, i, progress); });
+            p.spawn((Pickable::IGNORE, theme::text(format!("CHAPTER {}", chapter_numeral(c)), 0.95, BRASS), LetterSpacing::Rem(0.3)));
+            p.spawn((Pickable::IGNORE, theme::text(chapter_name(c), 2.4, PAPER), TextLayout::justify(Justify::Center)));
+            p.spawn((Pickable::IGNORE, theme::text(chapter_quip(c), 0.95, COOL), TextLayout::justify(Justify::Center)));
+        });
+    });
+}
+
+/// Online only: "waiting for your partner", with the address to read out.
+fn notice(mut commands: Commands, s: Res<Session>, net: Res<NetStatus>, icons: Res<GlyphIcons>, root: Query<Entity, With<Notice>>, added: Query<(), Added<Notice>>, mut last: Local<Option<(Mode, bool, NetStatus, Era)>>) {
+    let key = (s.mode, s.partner, net.clone(), s.era);
+    if added.is_empty() && last.as_ref() == Some(&key) { return; }
+    let Ok(root) = root.single() else { return };
+    let who = s.era.other().title();
+    let lines = match (&*net, s.mode, s.partner) {
+        (_, Mode::Solo, _) | (_, _, true) => None,
+        (NetStatus::Failed(e), ..) => Some(("The line has gone dead".to_string(), e.clone())),
+        (NetStatus::Connecting, ..) => Some(("Reconnecting".into(), "Shouting down the decades. One moment.".into())),
+        (NetStatus::Hosting { port, lan_ip }, ..) => Some((format!("Waiting for {who}"), if lan_ip.is_empty() { format!("They may join on port {port}. Do look around meanwhile.") } else { format!("They may join at {lan_ip}:{port}") })),
+        (NetStatus::Room { code }, ..) => Some((format!("Waiting for {who}"), format!("They may join with the code {code}"))),
+        (_, Mode::Host, _) => Some((format!("Waiting for {who}"), "Do look around meanwhile.".into())),
+        _ => None,
+    };
+    let shown = if lines.is_some() { Display::Flex } else { Display::None };
+    commands.entity(root).insert(Node { display: shown, ..default() }).despawn_children();
+    if let Some((a, b)) = lines {
+        commands.entity(root).with_children(|p| { p.spawn(plate(0.9)).with_children(|p| {
+            p.spawn((Pickable::IGNORE, theme::icon(icons.get(Glyph::Hourglass), 1.6, CREAM)));
+            p.spawn((Pickable::IGNORE, Node { flex_direction: FlexDirection::Column, max_width: Val::Rem(22.0), ..default() })).with_children(|p| {
+                p.spawn((Pickable::IGNORE, theme::text(a, 0.85, CREAM)));
+                p.spawn((Pickable::IGNORE, theme::text(b, 0.75, PAPER), TextLayout::linebreak(LineBreak::WordOrCharacter)));
+            });
+        }); });
+    }
+    *last = Some(key);
+}
+
+/// First-minute control reminders. Each disappears once used; all fade after a while.
+fn hints(mut commands: Commands, time: Res<Time>, s: Res<Session>, set: Res<Settings>, c: Res<Controls>, ov: Res<Overlay>, rig: Res<CamRig>, target: Query<&ComputedUiRenderTargetInfo, With<Hints>>, rem: Res<RemSize>, mut st: ResMut<HintState>, mut intents: MessageReader<Intent>, mut swaps: MessageReader<SwapEra>, root: Query<Entity, With<Hints>>, added: Query<(), Added<Hints>>, mut last: Local<(Vec<usize>, f32)>) {
+    let Ok(root) = root.single() else { return };
+    let mut used = st.used;
+    for i in intents.read() { match i.action { Action::Click(_) | Action::Alt(_) | Action::Button(..) => used[0] = true, Action::Ping { .. } => used[3] = true, _ => {} } }
+    if !added.is_empty() { last.1 = rig.yaw; }
+    used[0] |= matches!(*ov, Overlay::Panel(_));
+    used[1] |= !rig.cinematic && (rig.yaw - last.1).abs() > 0.15;
+    used[2] |= swaps.read().count() > 0;
+    used[3] |= matches!(*ov, Overlay::PingWheel { .. });
+    used[4] |= c.just(Act::Reveal);
+    used[5] |= *ov == Overlay::Journal;
+    if used != st.used { st.used = used; }
+    if !ov.open() { st.t += time.delta_secs(); }
+    let room = target.single().map(|t| t.logical_size().x / rem.0).unwrap_or(64.0);
+    let show: Vec<usize> = if !st.fresh || st.t > 90.0 { vec![] } else { (0..6).filter(|i| !st.used[*i] && (*i != 2 || s.mode == Mode::Solo)).take(if room < 45.0 { 2 } else { 4 }).collect() };
+    if added.is_empty() && last.0 == show { return; }
+    let k = |a| key_name(key_for(a, &set.bindings));
+    commands.entity(root).despawn_children().with_children(|p| for i in &show {
+        let (key, what) = match i { 0 => ("Click".into(), "use a thing"), 1 => (if set.toggle_drag { "Right-click".into() } else { "Right-drag".to_string() }, "look around"), 2 => (k(Act::SwapEra), "swap era"), 3 => (k(Act::Ping), "ping a spot"), 4 => (k(Act::Reveal), "show what is usable"), _ => (k(Act::Journal), "open the journal") };
+        p.spawn(plate(0.45)).with_children(|p| { p.spawn(keycap(key)); p.spawn((Pickable::IGNORE, theme::text(what, 0.7, PAPER), TextLayout::no_wrap())); });
+    });
+    last.0 = show;
+}
+
+// ---- input ----
+
+fn typing(focus: &InputFocus, fields: &Query<(), With<EditableText>>) -> bool { focus.get().is_some_and(|e| fields.contains(e)) }
+fn shortcuts(c: Res<Controls>, at: Res<AtStart>, focus: Res<InputFocus>, fields: Query<(), With<EditableText>>, mut ov: ResMut<Overlay>, mut back_to: Local<Option<Overlay>>) {
+    // Someone else (panel, menu) already dealt with this key press.
+    if c.just.is_empty() || *ov != at.0 { return; }
+    let toggle = |ov: &mut Overlay, to: Overlay| *ov = if *ov == to { Overlay::None } else { to };
+    if c.just(Act::Back) {
+        match *ov { Overlay::Journal => *ov = back_to.take().unwrap_or_default(), Overlay::Chat => *ov = Overlay::None, Overlay::None => *ov = Overlay::Pause, _ => {} }
+    } else if typing(&focus, &fields) {
+    } else if c.just(Act::Journal) {
+        match &*ov {
+            Overlay::Journal => *ov = back_to.take().unwrap_or_default(),
+            // Looking something up while a close-up is open returns to that close-up.
+            Overlay::None | Overlay::Panel(_) | Overlay::Chat => { *back_to = Some(ov.clone()).filter(|o| matches!(o, Overlay::Panel(_))); *ov = Overlay::Journal; }
+            _ => {}
+        }
+    } else if c.just(Act::Chat) && matches!(*ov, Overlay::None | Overlay::Chat | Overlay::Journal) { toggle(&mut ov, Overlay::Chat); }
+    else if c.just(Act::Pause) && matches!(*ov, Overlay::None | Overlay::Pause) { toggle(&mut ov, Overlay::Pause); }
+}
+
+fn buttons(mut commands: Commands, mut ev: MessageReader<Pressed>, q: Query<&HudBtn>, chat: Query<&ChatBtn>, mut ov: ResMut<Overlay>, mut set: ResMut<Settings>, s: Res<Session>, mut swap: MessageWriter<SwapEra>, mut intent: MessageWriter<Intent>, mut field: Query<&mut EditableText, With<ChatInput>>) {
+    for Pressed(e) in ev.read() {
+        if let Ok(b) = q.get(*e) {
+            let to = match b {
+                HudBtn::Mute => { set.muted = !set.muted; commands.queue(SaveSettingsDeferred::default()); continue; }
+                HudBtn::Swap => { swap.write(SwapEra); continue; }
+                HudBtn::Journal => Overlay::Journal, HudBtn::Chat => Overlay::Chat, HudBtn::Pause => Overlay::Pause,
+            };
+            *ov = if *ov == to { Overlay::None } else { to };
+        }
+        if let Ok(b) = chat.get(*e) { match b {
+            ChatBtn::Quick(i) => { intent.write(Intent { era: s.era, action: Action::Quick(*i) }); *ov = Overlay::None; }
+            ChatBtn::Send => for mut f in &mut field { send(&mut f, s.era, &mut intent); },
+            ChatBtn::Close => *ov = Overlay::None,
+        } }
+    }
+}
+fn send(f: &mut EditableText, era: Era, out: &mut MessageWriter<Intent>) {
+    let t = f.value().to_string();
+    if !t.trim().is_empty() { out.write(Intent { era, action: Action::Chat(t.trim().into()) }); f.clear(); }
+}
+
+// ---- chat overlay ----
+
+fn chat_close(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>>, q: Query<Entity, With<ChatRoot>>) {
+    if *ov != Overlay::Chat || *state.get() != AppState::Playing { for e in &q { commands.entity(e).try_despawn(); } }
+}
+fn chat_ui(mut commands: Commands, ov: Res<Overlay>, s: Res<Session>, icons: Res<GlyphIcons>, old: Query<(), With<ChatRoot>>, mut focus: ResMut<InputFocus>, mut nav: ResMut<Focus>, bubbles: Query<Entity, With<Bubble>>) {
+    if *ov != Overlay::Chat || !old.is_empty() { return; }
+    for b in &bubbles { commands.entity(b).try_despawn(); }
+    let mut field = None;
+    commands.spawn((ChatRoot, theme::overlay_root())).with_children(|p| { p.spawn(theme::card(35.0)).with_children(|p| {
+        p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, flex_shrink: 0.0, ..default() }).with_children(|p| {
+            p.spawn(theme::text(if s.mode == Mode::Solo { "A word with yourself" } else { "A word across the decades" }, 1.3, CREAM));
+            p.spawn((ChatBtn::Close, theme::icon_button(icons.get(Glyph::Cross), "Close")));
+        });
+        p.spawn((ChatHistory, Node { flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.35), min_height: Val::Rem(3.0), flex_shrink: 0.0, ..default() }));
+        p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: percent(2), row_gap: Val::Rem(0.4), flex_shrink: 0.0, ..default() }).with_children(|p| for (i, (g, t)) in QUICK_CHAT.iter().enumerate() {
+            p.spawn((ChatBtn::Quick(i as u8), Btn::default(), Node { width: percent(49), padding: UiRect::axes(Val::Rem(0.7), Val::Rem(0.35)), column_gap: Val::Rem(0.6), align_items: AlignItems::Center, border: UiRect::all(px(2)), border_radius: BorderRadius::all(Val::Rem(0.6)), ..default() }, BorderColor::all(BRASS), BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08))))
+                .with_children(|p| { p.spawn((Pickable::IGNORE, theme::icon(icons.get(*g), 1.5, CREAM))); p.spawn((Pickable::IGNORE, theme::text(*t, 0.85, PAPER))); });
+        });
+        p.spawn(Node { column_gap: Val::Rem(0.5), align_items: AlignItems::Stretch, flex_shrink: 0.0, ..default() }).with_children(|p| {
+            p.spawn((Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), padding: UiRect::axes(Val::Rem(0.7), Val::Rem(0.45)), border: UiRect::all(px(2)), border_radius: BorderRadius::all(Val::Rem(0.6)), align_items: AlignItems::Center, overflow: Overflow::clip(), ..default() }, BackgroundColor(PAPER), BorderColor::all(BRASS))).with_children(|p| {
+                field = Some(p.spawn((ChatInput, TextInput, EditableText { max_characters: Some(120), allow_newlines: false, ..default() }, TextLayout::no_wrap(), TextFont { font_size: FontSize::Rem(0.95), ..default() }, TextColor(INK), TextCursorStyle { color: INK, ..default() }, TabIndex(0), Node { width: percent(100), ..default() })).id());
+                p.spawn((ChatPlaceholder, Pickable::IGNORE, theme::text("Say something period-appropriate", 0.85, INK.with_alpha(0.62)), TextLayout::no_wrap(), Node { position_type: PositionType::Absolute, left: Val::Rem(0.8), ..default() }));
+            });
+            p.spawn((ChatBtn::Send, theme::button("Send")));
+        });
+    }); });
+    if let Some(f) = field { focus.set(f, FocusCause::Navigated); nav.0 = None; }
+}
+fn chat_input(keys: Res<ButtonInput<KeyCode>>, focus: Res<InputFocus>, s: Res<Session>, mut f: Query<(Entity, &mut EditableText), With<ChatInput>>, mut hint: Query<&mut Visibility, With<ChatPlaceholder>>, mut out: MessageWriter<Intent>) {
+    let Ok((e, mut f)) = f.single_mut() else { return };
+    for mut v in &mut hint { v.set_if_neq(if f.value().to_string().is_empty() { Visibility::Inherited } else { Visibility::Hidden }); }
+    if focus.get() == Some(e) && !f.is_composing() && (keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter)) { send(&mut f, s.era, &mut out); }
+}
+fn chat_history(mut commands: Commands, log: Res<ChatLog>, s: Res<Session>, icons: Res<GlyphIcons>, q: Query<Entity, With<ChatHistory>>, new: Query<(), Added<ChatHistory>>) {
+    if new.is_empty() && !log.is_changed() { return; }
+    for e in &q {
+        commands.entity(e).despawn_children().with_children(|p| {
+            if log.lines.is_empty() { p.spawn(theme::text("Nothing yet. The decades are being shy.", 0.8, PAPER.with_alpha(0.8))); }
+            for (from, t) in log.lines.iter().skip(log.lines.len().saturating_sub(4)) {
+                let me = *from == s.era;
+                p.spawn(Node { justify_content: if me { JustifyContent::FlexEnd } else { JustifyContent::FlexStart }, ..default() }).with_children(|p| speech(p, &icons, *from, t, me));
+            }
+        });
+    }
+}
+
+// ---- upkeep ----
+
+fn reset(mut ev: MessageReader<GameReset>, s: Res<Session>, mut log: ResMut<ChatLog>, mut seen: ResMut<Seen>, mut hint: ResMut<HintState>, mut fresh: ResMut<Fresh>) {
+    if ev.read().count() == 0 { return; }
+    log.lines.clear();
+    *seen = Seen { journal: [s.game.journal[0].len(), s.game.journal[1].len()], chat: 0 };
+    *hint = HintState::default();
+    fresh.0 = None;
+}
+
+/// One shared tooltip: hovered element, else keyboard focus, else a just-received item.
+fn tips(time: Res<Time>, c: Res<Controls>, mouse: Option<Res<ButtonInput<MouseButton>>>, focus: Res<Focus>, q: Query<(Entity, &Tip, Option<&Hovered>, &ComputedNode, &UiGlobalTransform, Option<&Slot>), Without<TipBox>>, mut bx: Query<(&mut Node, &mut Visibility, &ComputedNode, &ComputedUiRenderTargetInfo, &Children), With<TipBox>>, mut text: Query<&mut Text>, mut fresh: ResMut<Fresh>, ov: Res<Overlay>, mut st: Local<(Option<Entity>, f32, bool)>) {
+    let Ok((mut n, mut vis, cn, target, kids)) = bx.single_mut() else { return };
+    // Focus tooltips only for people who navigate without the mouse.
+    if [Act::Up, Act::Down, Act::Left, Act::Right].iter().any(|a| c.just(*a)) { st.2 = true; }
+    if mouse.is_some_and(|m| m.get_just_pressed().next().is_some()) { st.2 = false; }
+    if let Some((_, t)) = &mut fresh.0 { *t -= time.delta_secs(); if *t <= 0.0 { fresh.0 = None; } }
+    let hover = q.iter().find(|x| x.2.is_some_and(|h| h.0)).map(|x| (x.0, 0.25));
+    let focused = focus.0.filter(|e| st.2 && q.contains(*e)).map(|e| (e, 0.0));
+    let new = fresh.0.and_then(|(i, _)| q.iter().find(|x| x.5.is_some_and(|s| s.0 == i))).map(|x| (x.0, 0.5));
+    let pick = if ov.open() { None } else { hover.or(focused).or(new) };
+    let was = st.0;
+    if was != pick.map(|p| p.0) { st.0 = pick.map(|p| p.0); st.1 = 0.0; }
+    st.1 += time.delta_secs();
+    let Some((e, delay)) = pick else { vis.set_if_neq(Visibility::Hidden); return };
+    let Ok((_, tip, _, tn, tt, _)) = q.get(e) else { return };
+    for (k, s) in kids.iter().zip([&tip.title, &tip.body]) { if let Ok(mut t) = text.get_mut(k) { if t.0 != **s { t.0 = s.clone(); st.1 = st.1.min(delay - 0.03); } } }
+    let screen = target.logical_size();
+    let (size, mine) = (tn.size() * tn.inverse_scale_factor(), cn.size() * cn.inverse_scale_factor());
+    let at = tt.translation * tn.inverse_scale_factor();
+    let x = (at.x - mine.x / 2.0).clamp(8.0, (screen.x - mine.x - 8.0).max(8.0));
+    let y = if at.y > screen.y / 2.0 { at.y - size.y / 2.0 - mine.y - 8.0 } else { at.y + size.y / 2.0 + 8.0 };
+    if n.left != px(x) || n.top != px(y) { n.left = px(x); n.top = px(y); }
+    vis.set_if_neq(if st.1 >= delay && mine.x > 0.0 { Visibility::Inherited } else { Visibility::Hidden });
+}
+
+/// Marks an icon that floats upwards during its life.
+#[derive(Component)] struct Rising;
+fn lives(mut commands: Commands, time: Res<Time>, set: Res<Settings>, mut q: Query<(Entity, &mut Life, &mut Fade, &mut UiTransform, Has<Rising>)>) {
+    for (e, mut l, mut f, mut t, rising) in &mut q {
+        l.age += time.delta_secs();
+        if l.age >= l.secs { commands.entity(e).try_despawn(); continue; }
+        let (a, b) = ((l.age / 0.3).clamp(0.0, 1.0), ((l.secs - l.age) / 0.5).clamp(0.0, 1.0));
+        let v = a.min(b);
+        if (f.0 - v).abs() > 0.001 { f.0 = v; }
+        if set.reduce_motion { continue; }
+        let k = (1.0 - a).powi(3);
+        let y = if rising { -9.0 * (l.age / l.secs).powi(2) } else { l.slide.y * k };
+        if a < 1.0 || rising { t.translation = Val2::new(Val::Rem(l.slide.x * k), Val::Rem(y)); } else if t.translation != Val2::ZERO { t.translation = Val2::ZERO; }
+    }
+}
+fn pops(mut commands: Commands, time: Res<Time>, set: Res<Settings>, mut q: Query<(Entity, &mut Pop, &mut UiTransform)>) {
+    for (e, mut p, mut t) in &mut q {
+        p.0 += time.delta_secs() / 0.4;
+        if p.0 >= 1.0 || set.reduce_motion { t.scale = Vec2::ONE; commands.entity(e).remove::<Pop>(); continue; }
+        // Ease-out-back.
+        let x = p.0 - 1.0;
+        t.scale = Vec2::splat((1.0 + 2.7 * x * x * x + 1.7 * x * x).max(0.3));
+    }
+}
+/// Multiply the alpha of every colour under a `Fade` by its value, remembering the originals.
+fn fade(mut commands: Commands, q: Query<(Entity, &Fade), Changed<Fade>>, kids: Query<&Children>, mut c: Query<(Option<&mut BackgroundColor>, Option<&mut BorderColor>, Option<&mut TextColor>, Option<&mut ImageNode>, Option<&BaseAlpha>)>) {
+    for (root, f) in &q {
+        for e in std::iter::once(root).chain(kids.iter_descendants(root)) {
+            let Ok((bg, border, text, image, base)) = c.get_mut(e) else { continue };
+            let b = base.copied().unwrap_or_else(|| {
+                let b = BaseAlpha { bg: bg.as_ref().map_or(0.0, |x| x.0.alpha()), border: border.as_ref().map_or(0.0, |x| x.top.alpha()), text: text.as_ref().map_or(0.0, |x| x.0.alpha()), image: image.as_ref().map_or(0.0, |x| x.color.alpha()) };
+                commands.entity(e).try_insert(b);
+                b
+            });
+            if let Some(mut x) = bg { x.0.set_alpha(b.bg * f.0); }
+            if let Some(mut x) = border { let c = x.top.with_alpha(b.border * f.0); *x = BorderColor::all(c); }
+            if let Some(mut x) = text { x.0.set_alpha(b.text * f.0); }
+            if let Some(mut x) = image { x.color.set_alpha(b.image * f.0); }
+        }
+    }
+}
