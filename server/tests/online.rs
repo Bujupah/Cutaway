@@ -115,6 +115,16 @@ fn play(a: &mut Bot, b: &mut Bot, stop: impl Fn(&Game) -> bool) {
     assert_eq!((a.code(), a.chapter(), a.era(), b.era()), (code, Some(Chapter::Clocktower), Era::Curator, Era::Archivist));
     play(&mut a, &mut b, |g| g.chapter == Chapter::Observatory);
 }
+#[test] fn slow_hello() {
+    let s = start(0, Config::default());
+    let mut b = Bot::raw(s.port);
+    // Answers the server's first ping before saying anything, as a game busy loading does.
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(700) { b.poll(); let _ = b.ws.flush(); }
+    b.send(&ToServer::Hello { version: version() });
+    b.send(&ToServer::Create { game: Box::new(Game::new(1)), era: Era::Curator });
+    until("room", &mut [&mut b], |b| b[0].seat.is_some());
+}
 #[test] fn turned_away() {
     let s = start(0, Config { max_rooms: 1, ..Config::default() });
     let mut old = Bot::raw(s.port);

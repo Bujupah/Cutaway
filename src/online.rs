@@ -13,6 +13,8 @@ use tungstenite::{Message as Frame, WebSocket, protocol::WebSocketConfig, stream
 /// How long to keep trying after losing a running game.
 const GIVE_UP_SECS: f32 = 90.0;
 const CONNECT: Duration = Duration::from_secs(8);
+/// Free hosting puts idle servers to sleep; the first visitor waits while one wakes up.
+const WAKE: Duration = Duration::from_secs(75);
 /// A game younger than this still shows the intro.
 const INTRO_MS: u64 = 5000;
 
@@ -157,7 +159,7 @@ fn dial(url: &str) -> Result<Socket, String> {
     for a in (host.trim_matches(['[', ']']), port).to_socket_addrs().map_err(|e| e.to_string())? {
         match TcpStream::connect_timeout(&a, CONNECT) {
             Ok(tcp_stream) => {
-                let ready = tcp_stream.set_nodelay(true).and_then(|_| tcp_stream.set_read_timeout(Some(CONNECT))).and_then(|_| tcp_stream.set_write_timeout(Some(CONNECT)));
+                let ready = tcp_stream.set_nodelay(true).and_then(|_| tcp_stream.set_read_timeout(Some(WAKE))).and_then(|_| tcp_stream.set_write_timeout(Some(CONNECT)));
                 ready.map_err(|e| e.to_string())?;
                 let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE * 2)).max_frame_size(Some(MAX_MESSAGE * 2));
                 let (ws, _) = tungstenite::client_tls_with_config(url, tcp_stream, Some(config), None).map_err(|e| e.to_string())?;

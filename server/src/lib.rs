@@ -59,7 +59,9 @@ async fn player(s: &Server, socket: WebSocket) {
         let mut out = Some(out);
         let say = |out: &Option<rooms::Out>, m: ToPlayer| { if let Some(o) = out { let _ = o.try_send(json(&m)); } };
         if full { say(&out, ToPlayer::Denied(Deny::ServerFull)); return; }
-        match timeout(HELLO, next(&mut rx)).await {
+        // The answer to our first ping may overtake the hello.
+        let hello = async { loop { match next(&mut rx).await { Some(ToServer::Idle) => {} m => break m } } };
+        match timeout(HELLO, hello).await {
             Ok(Some(ToServer::Hello { version: v })) if v == version() => {}
             Ok(Some(ToServer::Hello { .. })) => { say(&out, ToPlayer::Refused { version: version() }); return; }
             _ => return,

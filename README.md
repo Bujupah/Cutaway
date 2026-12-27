@@ -12,9 +12,9 @@ cargo run --release
 The first build takes a while (Bevy is large). `cargo run` also works and builds faster.
 
 - **New solo game**: you play both eras and press Tab to swap.
-- **Host online game**: the lobby shows your address. The game listens on UDP port 5924, so for play over the internet
-  that port has to be forwarded to the host.
-- **Join online game**: type the host's address.
+- **Host online game**: *Get a join code*, and tell it to your friend. Or *Same network, no server*, which shows your
+  address instead (UDP port 5924).
+- **Join online game**: type the code or the address.
 
 Three chapters: the Study, the Clocktower and the Observatory. Every new game has different codes and answers.
 Solo and hosted games are saved, and the main menu offers to continue.
@@ -37,9 +37,11 @@ Keys can be changed under Settings, Controls. Text size, contrast, captions, red
 
 ## Development
 
-- `docs/ARCHITECTURE.md` explains the code. The rules of the game live in `src/sim` and do not depend on Bevy.
-- `cargo test` runs everything, including complete campaigns over a simulated bad network.
+- `docs/ARCHITECTURE.md` explains the code. The rules of the game live in `sim/` and do not depend on Bevy.
+- `server/` is the online game server, see its README. `CUTAWAY_SERVER=ws://...` points the game at another one.
+- `cargo test --workspace` runs everything, including complete campaigns over a simulated bad network.
 - `cargo run -- --playtest [--seed N] [--chapter study|tower|obs] [--menu]` plays the game by itself with real clicks and
   key presses, and fails if something needed cannot be reached.
+  `--online host` and `--online CODE` do the same for two copies playing together.
 - `cargo run -- --shot out.png [--chapter ...] [--era a|b] [--steps N]` saves a screenshot without opening a window.
 - `tools/blender/*.py` regenerate the models in `assets/models`. `credits.txt` lists where everything comes from.

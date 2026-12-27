@@ -246,14 +246,14 @@ impl Page_<'_> {
                 self.button(p, "Enter the manor", Do::Enter);
                 self.note(p, "They can join now or while you are already playing.", MUTED);
             }
-            _ => self.heading(p, "Opening the lobby", "One moment.".into()),
+            _ => self.heading(p, "Opening the lobby", if self.m.room { "Waking the server. If nobody has played for a while, this can take a minute.".into() } else { "One moment.".into() }),
         }
         self.button(p, "Cancel", Do::Cancel);
     }
     fn join(&mut self, p: P) {
         self.heading(p, "Join online game", "Your host sees the code in the lobby and in their pause menu.".into());
         if *self.status == NetStatus::Connecting {
-            self.banner(p, Glyph::Hourglass, format!("Connecting to {}. If your host is still in the lobby, the game starts as soon as they enter.", self.set.last_address));
+            self.banner(p, Glyph::Hourglass, format!("Connecting to {}. This can take a minute. If your host is still in the lobby, the game starts as soon as they enter.", self.set.last_address));
             self.button(p, "Cancel", Do::Cancel);
             return;
         }

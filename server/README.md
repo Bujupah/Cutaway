@@ -1,0 +1,26 @@
+# Cutaway server
+
+Online games by join code. Players connect over a WebSocket, so nobody has to open a port at home.
+Games live in memory: there is no database and nothing is stored about players.
+
+```
+cargo run -p cutaway-server
+```
+
+| Setting | Default | |
+|---|---|---|
+| `HOST` | `127.0.0.1` | Use `0.0.0.0` to accept other machines, as hosting services need |
+| `PORT` | `5925` | Hosting services usually set this |
+
+Point the game at it with `CUTAWAY_SERVER=ws://127.0.0.1:5925 cargo run`.
+
+- `rooms.rs` holds the games. The server runs the same rules as the game (`../sim`), stamps every action and tells both players.
+- `lib.rs` is the network: `/play` for games, `/health` for hosting services.
+- **Restart**: players reconnect by themselves and bring their copy of the game, from which the room is rebuilt.
+- **Empty rooms** are forgotten after 30 minutes. Their clock stands still meanwhile.
+- **Versions**: `wire::version()` changes by itself when puzzles or saved data change. Old games are told to update, so
+  deploy the server together with a new version of the game.
+- **One instance only.** Two copies would not know each other's rooms.
+
+Render: runtime Rust, build `cargo build --release --locked -p cutaway-server`, start `./target/release/cutaway-server`,
+`HOST=0.0.0.0`, health check `/health`.

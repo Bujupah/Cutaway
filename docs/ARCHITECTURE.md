@@ -9,18 +9,22 @@ is installed for good), both players always have something to do, nothing relies
 ## Data flow
 
     click / key / panel button -> Intent{era, action} -> (host stamps time) -> Authoritative(Stamped)
-        -> Game::apply (pure, deterministic, src/sim) -> Vec<Effect> -> Fx messages -> audio, HUD, pings, subtitles
+        -> Game::apply (pure, deterministic, sim/src) -> Vec<Effect> -> Fx messages -> audio, HUD, pings, subtitles
     3D visuals never receive events: they are closures `Fn(&Game) -> value` re-evaluated each frame (src/kit.rs).
 
-`src/sim` has no Bevy. Both peers hold an identical `Game` because they apply the same `Stamped` list. Guests get one
+`sim/src` has no Bevy. Both peers hold an identical `Game` because they apply the same `Stamped` list. Guests get one
 serde snapshot on join. Frame order is `core::Flow`: Input -> Net -> Apply -> React.
 
 ## Files
 
 | Path | Purpose |
 |---|---|
-| src/sim/types.rs, mod.rs | vocabulary: Era, PropId, Action, Effect, Item, Sfx, Glyph, Panel; Game |
-| src/sim/{study,clocktower,observatory}.rs | puzzle logic, text, panels, solver per chapter |
+| sim/src/types.rs, lib.rs | vocabulary: Era, PropId, Action, Effect, Item, Sfx, Glyph, Panel; Game |
+| sim/src/wire.rs | messages, join codes and version check shared with the server |
+| server/ | online game server: rooms in memory over WebSocket |
+| src/online.rs | the game's side of it; both players are `Mode::Join` |
+| src/playtest.rs | plays the game through the real input path |
+| sim/src/{study,clocktower,observatory}.rs | puzzle logic, text, panels, solver per chapter |
 | src/core.rs | Session, AppState, Overlay, messages, authoritative pipeline |
 | src/kit.rs | geometry kit and state bindings used by rooms |
 | src/rooms/*_a.rs, *_b.rs | dioramas (a = 1924, b = 1994) |
@@ -70,5 +74,5 @@ characters: curator, archivist, goose, pigeon, teapot, lawn_chair
 * Study helpers: `ticket_code()`, `soot_marks()`, `crow_half()`, `mirror_half_reflected()`, `levers_live()`. Printer and WallDisplay need one `Click` before their panel exists.
 * A panel can become `None` while open (puzzle solved): the panel UI must then close itself.
 * Character rigs (named child nodes, identity at rest, game space): people Body/Head/ArmL/ArmR/LegL/LegR; goose Body/Neck>Beak/LegL/LegR/WingL/WingR/WindKey; pigeon Body/Head/WingL/WingR; teapot Body/Lid. Arms and legs swing about X (negative = forward), ArmL +Z / ArmR -Z spreads, Head/Neck Y turns and +X nods, Beak +X opens (0 to 0.4), WindKey spins about local Y. Parts are siblings: move the model root to bob or lean the whole figure.
-* Tower helpers: `lit()` (glowing cylinder), `scope_tooth()`, `forehead_button()` (0-based, shown +1), `hymn_ok()`, `to_move()`, `trace()`, `square_name(sq)`, `mirror(sq)`. Six teeth, six schematic buttons. Row 1 is nearest 1994. Read src/sim/*.rs for exact signatures.
+* Tower helpers: `lit()` (glowing cylinder), `scope_tooth()`, `forehead_button()` (0-based, shown +1), `hymn_ok()`, `to_move()`, `trace()`, `square_name(sq)`, `mirror(sq)`. Six teeth, six schematic buttons. Row 1 is nearest 1994. Read sim/src/*.rs for exact signatures.
 * grandfather_body: dial recess centre (0, 2.9), usable radius 0.415, back plane z = 0.22, brass ring front z = 0.355; pendulum space x +-0.27, y 0.97 to 2.2, z -0.19 to +0.26. crt_monitor: screen centre y = 0.65, 0.95 x 0.7, plane z = 0.5 (overlay quad at z = 0.52). overhead_projector bed at y = 0.9. Models have no UVs. The crow's glass eye faces +X/+Z.
