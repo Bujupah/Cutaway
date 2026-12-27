@@ -22,5 +22,8 @@ Point the game at it with `CUTAWAY_SERVER=ws://127.0.0.1:5925 cargo run`.
   deploy the server together with a new version of the game.
 - **One instance only.** Two copies would not know each other's rooms.
 
+The public one is `wss://cutaway-server.onrender.com`, which the game uses unless told otherwise. It redeploys on every push
+to `master`. On the free plan it sleeps when idle, so the first player may wait about a minute.
+
 Render: runtime Rust, build `cargo build --release --locked -p cutaway-server`, start `./target/release/cutaway-server`,
 `HOST=0.0.0.0`, health check `/health`.

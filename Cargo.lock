@@ -3142,6 +3142,7 @@ dependencies = [
  "cutaway-sim",
  "futures-util",
  "getrandom 0.3.4",
+ "rustls",
  "serde_json",
  "tokio",
  "tungstenite 0.30.0",

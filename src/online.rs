@@ -5,7 +5,7 @@
 //! rebuild the room if it was restarted meanwhile.
 use crate::core::{AppState, Authoritative, Flow, Intent, Mode, Overlay, Session, StartGame};
 use crate::net::{NetCmd, NetSet, NetStatus};
-use crate::sim::{Chapter, Era, Game, wire::{DEFAULT_PORT, MAX_MESSAGE, PATH, SILENCE_SECS, Seat, ToPlayer, ToServer, fingerprint, sanitize, version}};
+use crate::sim::{Chapter, Era, Game, wire::{MAX_MESSAGE, PATH, SILENCE_SECS, Seat, ToPlayer, ToServer, fingerprint, sanitize, version}};
 use bevy::prelude::*;
 use std::{collections::VecDeque, io::ErrorKind, net::{TcpStream, ToSocketAddrs}, sync::{Mutex, mpsc}, time::{Duration, Instant}};
 use tungstenite::{Message as Frame, WebSocket, protocol::WebSocketConfig, stream::MaybeTlsStream};
@@ -41,9 +41,11 @@ pub fn plugin(app: &mut App) {
     app.add_message::<RoomCmd>().init_resource::<Online>().insert_resource(Server(server_url())).add_systems(Update, (commands, run).chain().in_set(Flow::Net).after(NetSet));
 }
 
-/// Where the server is: CUTAWAY_SERVER when starting the game, else CUTAWAY_SERVER when it was built, else this machine.
+/// The public server (server/README.md).
+const PUBLIC: &str = "wss://cutaway-server.onrender.com";
+/// Where the server is: CUTAWAY_SERVER when starting the game, else CUTAWAY_SERVER when it was built, else the public one.
 pub fn server_url() -> String {
-    let u = std::env::var("CUTAWAY_SERVER").ok().filter(|u| !u.trim().is_empty()).or_else(|| option_env!("CUTAWAY_SERVER").map(Into::into)).unwrap_or_else(|| format!("ws://127.0.0.1:{DEFAULT_PORT}"));
+    let u = std::env::var("CUTAWAY_SERVER").ok().filter(|u| !u.trim().is_empty()).or_else(|| option_env!("CUTAWAY_SERVER").map(Into::into)).unwrap_or_else(|| PUBLIC.into());
     let u = u.trim().trim_end_matches('/').replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
     let u = if u.contains("://") { u } else { format!("wss://{u}") };
     if u.ends_with(PATH) { u } else { u + PATH }

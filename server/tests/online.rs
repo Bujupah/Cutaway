@@ -4,6 +4,8 @@ use cutaway_sim::{Action, Chapter, Era, Game, PropId, wire::*};
 use std::{net::TcpStream, time::{Duration, Instant}};
 use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
 
+/// "Port" of the server in CUTAWAY_SERVER.
+const PUBLIC: u16 = 1;
 struct Srv { rt: Option<tokio::runtime::Runtime>, port: u16 }
 fn start(port: u16, config: Config) -> Srv {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
@@ -17,8 +19,8 @@ impl Drop for Srv { fn drop(&mut self) { if let Some(rt) = self.rt.take() { rt.s
 struct Bot { ws: WebSocket<MaybeTlsStream<TcpStream>>, game: Option<Game>, seat: Option<Seat>, partner: bool, denied: Option<Deny>, refused: bool, gone: bool, checks: usize, applied: usize }
 impl Bot {
     fn raw(port: u16) -> Self {
-        let (mut ws, _) = tungstenite::connect(format!("ws://127.0.0.1:{port}{PATH}")).unwrap();
-        if let MaybeTlsStream::Plain(s) = ws.get_mut() { s.set_read_timeout(Some(Duration::from_millis(3))).unwrap(); s.set_nodelay(true).unwrap(); }
+        let (mut ws, _) = tungstenite::connect(if port == PUBLIC { std::env::var("CUTAWAY_SERVER").expect("set CUTAWAY_SERVER") + PATH } else { format!("ws://127.0.0.1:{port}{PATH}") }).unwrap();
+        if let Some(s) = match ws.get_mut() { MaybeTlsStream::Plain(s) => Some(s), MaybeTlsStream::Rustls(s) => Some(&mut s.sock), _ => None } { s.set_read_timeout(Some(Duration::from_millis(3))).unwrap(); s.set_nodelay(true).unwrap(); }
         Self { ws, game: None, seat: None, partner: false, denied: None, refused: false, gone: false, checks: 0, applied: 0 }
     }
     fn new(port: u16) -> Self { let mut b = Self::raw(port); b.send(&ToServer::Hello { version: version() }); b }
@@ -61,7 +63,8 @@ fn pair(port: u16, seed: u64, era: Era) -> (Bot, Bot) {
     (a, b)
 }
 /// Each side acts only for its own era and from its own copy of the game.
-fn play(a: &mut Bot, b: &mut Bot, stop: impl Fn(&Game) -> bool) {
+fn play(a: &mut Bot, b: &mut Bot, stop: impl Fn(&Game) -> bool) { play_at(a, b, Duration::from_millis(120), stop) }
+fn play_at(a: &mut Bot, b: &mut Bot, patience: Duration, stop: impl Fn(&Game) -> bool) {
     let start = Instant::now();
     let mut acted: [Option<(Era, Action)>; 2] = [None, None];
     let mut at = [Instant::now(); 2];
@@ -71,7 +74,7 @@ fn play(a: &mut Bot, b: &mut Bot, stop: impl Fn(&Game) -> bool) {
             x.poll();
             let next = x.game.as_ref().unwrap().solve();
             // Repeat an unanswered action after a moment; the same action may also be needed twice in a row.
-            if let Some((e, act)) = next.clone() && e == x.era() && (acted[n] != next || at[n].elapsed() > Duration::from_millis(120)) { acted[n] = next; at[n] = Instant::now(); x.send(&ToServer::Intent(act)); }
+            if let Some((e, act)) = next.clone() && e == x.era() && (acted[n] != next || at[n].elapsed() > patience) { acted[n] = next; at[n] = Instant::now(); x.send(&ToServer::Intent(act)); }
         }
     }
 }
@@ -85,6 +88,27 @@ fn play(a: &mut Bot, b: &mut Bot, stop: impl Fn(&Game) -> bool) {
     until("new shift", &mut [&mut a, &mut b], |b| b.iter().all(|b| b.chapter() == Some(Chapter::Study) && b.game.as_ref().unwrap().seed == 12));
     assert_eq!((a.era(), b.era()), (Era::Curator, Era::Archivist));
     play(&mut a, &mut b, |g| g.chapter != Chapter::Study);
+}
+/// `CUTAWAY_SERVER=wss://... cargo test -p cutaway-server -- --ignored --nocapture`: a deployed server, from here.
+#[test] #[ignore = "needs a deployed server"] fn deployed_server() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let (mut a, mut b) = pair(PUBLIC, 77, Era::Curator);
+    let mut delays: Vec<f32> = (0..15).map(|_| { let n = b.game.as_ref().unwrap().goose_honks; let t = Instant::now(); a.send(&ToServer::Intent(Action::Click(PropId::Goose))); until("honk", &mut [&mut a, &mut b], |x| x[1].game.as_ref().unwrap().goose_honks > n); t.elapsed().as_secs_f32() * 1000.0 }).collect();
+    delays.sort_by(f32::total_cmp);
+    println!("player to player: median {:.0} ms, worst {:.0} ms", delays[7], delays[14]);
+    let t = Instant::now();
+    play_at(&mut a, &mut b, Duration::from_millis(700), |g| g.chapter == Chapter::Victory);
+    println!("campaign finished in {:.0} s", t.elapsed().as_secs_f32());
+    let seat = b.seat.clone().unwrap();
+    drop(b);
+    until("gone", &mut [&mut a], |x| !x[0].partner);
+    let mut b = Bot::new(PUBLIC);
+    b.send(&ToServer::Rejoin { seat, game: None });
+    until("back", &mut [&mut a, &mut b], |x| x[0].partner && x[1].game.is_some());
+    let mut c = Bot::new(PUBLIC);
+    c.send(&ToServer::Join { code: "GOOSE-GOOSE-000".into() });
+    until("denied", &mut [&mut c], |x| x[0].denied == Some(Deny::NoSuchRoom));
+    println!("reconnect and wrong code: fine");
 }
 #[test] fn drop_and_come_back() {
     let s = start(0, Config::default());
