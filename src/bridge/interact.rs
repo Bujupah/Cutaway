@@ -114,13 +114,14 @@ fn idle(time: Res<Time>, s: Res<Session>, state: Res<State<AppState>>, ov: Res<O
 
 #[derive(Component)] struct Marker(PropId);
 /// Chapter marker over every prop (hold Reveal, or the setting), or over the one being hinted at.
-fn markers(time: Res<Time>, s: Res<Session>, set: Res<Settings>, state: Res<State<AppState>>, ov: Res<Overlay>, c: Res<Controls>, n: Res<Nudge>, icons: Res<GlyphIcons>, cam: Query<(&Camera, &Transform), With<MainCam>>, tags: Query<(Entity, &PropTag)>, kids: Query<&Children>, parts: Parts,
+fn markers(scale: Res<UiScale>, time: Res<Time>, s: Res<Session>, set: Res<Settings>, state: Res<State<AppState>>, ov: Res<Overlay>, c: Res<Controls>, n: Res<Nudge>, icons: Res<GlyphIcons>, cam: Query<(&Camera, &Transform), With<MainCam>>, tags: Query<(Entity, &PropTag)>, kids: Query<&Children>, parts: Parts,
     mut q: Query<(Entity, &Marker, &mut Node, &mut UiTransform, &mut BackgroundColor, &mut BorderColor)>, mut img: Query<&mut ImageNode>, mut commands: Commands) {
     let all = c.held(Act::Reveal) || set.always_markers;
     let mut spots: Vec<(PropId, Vec2)> = vec![];
-    if *state.get() == AppState::Playing && !ov.open() && (all || n.prop.is_some()) && let Ok((cam, tf)) = cam.single() {
+    let blueprint = s.game.active(s.era, PropId::Blueprint);
+    if *state.get() == AppState::Playing && !ov.open() && (all || blueprint || n.prop.is_some()) && let Ok((cam, tf)) = cam.single() {
         let gt = GlobalTransform::from(*tf);
-        for (e, t) in &tags { if t.era == s.era && (all || n.prop == Some(t.id)) && !spots.iter().any(|x| x.0 == t.id) && let Some(w) = prop_center(e, &kids, &parts) && let Ok(p) = cam.world_to_viewport(&gt, w) { spots.push((t.id, p)); } }
+        for (e, t) in &tags { if t.era == s.era && (all || n.prop == Some(t.id) || blueprint && t.id == PropId::Blueprint) && !spots.iter().any(|x| x.0 == t.id) && let Some(w) = prop_center(e, &kids, &parts) && let Ok(p) = cam.world_to_viewport(&gt, w) { spots.push((t.id, p / scale.0)); } }
     }
     let pal = palette(s.game.chapter, s.era);
     let (accent, wave) = (hex(pal.accent), if set.reduce_motion { 0.6 } else { 0.5 + 0.5 * (time.elapsed_secs() * 3.6).sin() });
@@ -199,7 +200,7 @@ pub fn prop_center(root: Entity, kids: &Query<&Children>, parts: &Query<(&Aabb, 
     (lo.x <= hi.x).then(|| (lo + hi) / 2.0)
 }
 
-fn tooltip(h: Res<Hover>, mouse: Res<Mouse>, s: Res<Session>, ov: Res<Overlay>, icons: Res<GlyphIcons>, cam: Query<(&Camera, &GlobalTransform), With<MainCam>>, kids: Query<&Children>, parts: Query<(&Aabb, &GlobalTransform, &InheritedVisibility), Without<Overlaid>>,
+fn tooltip(scale: Res<UiScale>, h: Res<Hover>, mouse: Res<Mouse>, s: Res<Session>, ov: Res<Overlay>, icons: Res<GlyphIcons>, cam: Query<(&Camera, &GlobalTransform), With<MainCam>>, kids: Query<&Children>, parts: Query<(&Aabb, &GlobalTransform, &InheritedVisibility), Without<Overlaid>>,
     mut tip: Query<(&mut Node, &ComputedNode), With<Tooltip>>, mut text: Query<&mut Text, With<TipText>>, mut icon: Query<&mut ImageNode, With<TipIcon>>, window: Query<Entity, With<PrimaryWindow>>, mut icon_was: Local<bool>, mut commands: Commands) {
     let (Ok((mut n, size)), Ok((cam, gt))) = (tip.single_mut(), cam.single()) else { return };
     let hot = h.prop.filter(|_| !ov.open());
@@ -213,7 +214,7 @@ fn tooltip(h: Res<Hover>, mouse: Res<Mouse>, s: Res<Session>, ov: Res<Overlay>, 
     let (Some(p), true, Some(view)) = (at, show, cam.logical_viewport_size()) else { return };
     if let Ok(mut t) = text.single_mut() { if t.0 != label { t.0 = label; } }
     if let Ok(mut i) = icon.single_mut() { let pal = palette(s.game.chapter, s.era); let g = icons.get(pal.marker); if i.image != g { i.image = g; } i.color = hex(pal.accent); }
-    let q = place_tip(p, size.size() * size.inverse_scale_factor(), view);
+    let q = place_tip(p / scale.0, size.size() * size.inverse_scale_factor(), view / scale.0);
     n.left = px(q.x); n.top = px(q.y);
 }
 /// Below-right of the pointer, flipped and clamped so the tip stays on screen.

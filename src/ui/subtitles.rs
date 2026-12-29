@@ -74,13 +74,13 @@ fn intake(mut speak: MessageReader<Speak>, mut cap: MessageReader<Caption>, mut 
     }
 }
 
-fn advance(time: Res<Time>, set: Res<Settings>, c: Res<Controls>, mouse: Option<Res<ButtonInput<MouseButton>>>, mut q: ResMut<Speech>) {
+fn advance(touches: Res<Touches>, time: Res<Time>, set: Res<Settings>, c: Res<Controls>, mouse: Option<Res<ButtonInput<MouseButton>>>, mut q: ResMut<Speech>) {
     let dt = time.delta_secs();
     if !q.captions.is_empty() { q.captions.iter_mut().for_each(|c| c.1 -= dt); q.captions.retain(|c| c.1 > 0.0); }
     let Some(page) = q.pages.front() else { return };
     let secs = page.secs;
     q.shown += dt;
-    let poke = c.just(Act::Confirm) || c.just(Act::SkipCutscene) || mouse.is_some_and(|m| m.just_pressed(MouseButton::Left));
+    let poke = touches.any_just_pressed() || c.just(Act::Confirm) || c.just(Act::SkipCutscene) || mouse.is_some_and(|m| m.just_pressed(MouseButton::Left));
     if if set.hold_subtitles { poke && q.shown > 0.25 } else { q.shown >= secs } { q.pages.pop_front(); q.shown = 0.0; }
 }
 
@@ -102,7 +102,7 @@ fn draw(q: Res<Speech>, set: Res<Settings>, state: Res<State<AppState>>, ov: Res
     let (bg, line) = if set.high_contrast { (Color::BLACK, Color::WHITE) } else { (Color::srgba(0.02, 0.03, 0.04, 0.9), Color::srgba(1.0, 0.83, 0.48, 0.35)) };
     for (mut b, mut l) in &mut paint { b.0 = bg; *l = BorderColor::all(line); }
     for (mut t, tag, more) in &mut text {
-        t.0 = if tag { key.0.as_ref().map(|p| p.tag.clone()).unwrap_or_default() } else if more { format!("{} or click to continue", super::hud::key_name(key_for(Act::Confirm, &set.bindings))) } else { key.1.clone() };
+        t.0 = if tag { key.0.as_ref().map(|p| p.tag.clone()).unwrap_or_default() } else if more && cfg!(target_os = "ios") { "Tap to continue".into() } else if more { format!("{} or click to continue", super::hud::key_name(key_for(Act::Confirm, &set.bindings))) } else { key.1.clone() };
     }
     for mut b in &mut body { b.0 = key.0.as_ref().map(|p| p.text.clone()).unwrap_or_default(); }
     *last = Some(key);

@@ -1,6 +1,6 @@
 //! In-game HUD: era badge, chapter gears, inventory, toasts, banners, control hints, chat. (Owner: hud agent.)
 use super::{focus::{Btn, Focus, Pressed}, theme::{self, BRASS, CARD, INK, PAPER}};
-use crate::{bridge::{camera::CamRig, input::{Act, Controls, key_for}}, core::*, face::GlyphIcons, net::NetStatus, palette::hex, settings::Settings, sim::*};
+use crate::{bridge::{camera::{CamRig, View}, input::{Act, Controls, key_for}}, core::*, face::GlyphIcons, net::NetStatus, palette::hex, settings::Settings, sim::*};
 use bevy::{input_focus::{FocusCause, InputFocus, tab_navigation::TabIndex}, picking::hover::Hovered, prelude::*, settings::SaveSettingsDeferred, text::{EditableText, LetterSpacing, TextCursorStyle}, ui_widgets::TextInput};
 
 const CREAM: Color = Color::srgb(1.0, 0.86, 0.56);
@@ -17,6 +17,9 @@ const BUBBLE_SECS: f32 = 8.0;
 
 #[derive(Component)] struct Left;
 #[derive(Component)] struct Right;
+#[derive(Component)] struct ZoomDock;
+#[derive(Component)] struct ZoomLabel;
+#[derive(Component)] struct SwapDock;
 #[derive(Component)] struct Lane;
 #[derive(Component)] struct Notice;
 #[derive(Component)] struct Strip;
@@ -32,7 +35,7 @@ const BUBBLE_SECS: f32 = 8.0;
 #[derive(Component)] struct Pop(f32);
 /// A gear turning at `dir` radians per second from `phase`.
 #[derive(Component)] struct Gear { dir: f32, phase: f32 }
-#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)] enum HudBtn { Mute, Journal, Chat, Pause, Swap }
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)] pub(crate) enum HudBtn { Mute, Journal, Chat, Pause, Swap, Reveal, ZoomIn, ZoomOut, Reset }
 #[derive(Component)] struct Count(HudBtn);
 #[derive(Component)] struct Slash;
 #[derive(Component)] struct ChatRoot;
@@ -56,7 +59,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(First, |ov: Res<Overlay>, mut a: ResMut<AtStart>| if a.0 != *ov { a.0 = ov.clone(); })
         .add_systems(PostUpdate, shortcuts.run_if(in_state(AppState::Playing)))
         .add_systems(Update, (reset, chat_close).in_set(Flow::React))
-        .add_systems(Update, ((buttons, left, right, inventory, effects, notice, hints).chain(), (chat_ui, chat_input, chat_history).chain(), (tips, gears).chain()).chain().in_set(Flow::React).after(reset).run_if(in_state(AppState::Playing)))
+        .add_systems(Update, ((buttons, left, right, inventory, effects, notice, hints, layout).chain(), (chat_ui, chat_input, chat_history).chain(), (tips, gears).chain()).chain().in_set(Flow::React).after(reset).run_if(in_state(AppState::Playing)))
         .add_systems(Update, (lives, pops, fade).chain().in_set(Flow::React).after(tips).after(gears));
 }
 
@@ -72,9 +75,9 @@ pub fn chapter_numeral(c: Chapter) -> &'static str { match c { Chapter::Study =>
 pub fn chapter_name(c: Chapter) -> &'static str { match c { Chapter::Study => "The Study", Chapter::Clocktower => "The Clocktower Workshop", _ => "The Observatory" } }
 fn chapter_quip(c: Chapter) -> &'static str { match c { Chapter::Study => "Two eras, one house, no supervision.", Chapter::Clocktower => "Mind the stairs. They were built by an optimist.", _ => "The stars are in order. The pigeon is not." } }
 fn enigma_name(id: &str) -> &'static str { match id {
-    "E1.1" => "The Ticket, Reunited", "E1.2" => "Soot and Breakers", "E1.3" => "The Crow's Password", "E1.4" => "Two Levers, One Moment",
-    "E2.1" => "The Seventy-Year Draw", "E2.2" => "The Calcified Cog", "E2.3" => "Dentistry by Oscilloscope", "E2.4" => "The Hymn by Telegraph",
-    "E3.1" => "The Heavens, Arranged", "E3.2" => "The Party Line", "E3.3" => "The Vault", _ => "Something Clever" } }
+    "E1.1" => "The Ticket, Reunited", "E1.2" => "Soot and Breakers", "E1.3" => "The Crow's Password", "E1.4" => "Two Levers, One Moment", "E1.5" => "The Brass Parade",
+    "E2.1" => "The Seventy-Year Draw", "E2.2" => "The Calcified Cog", "E2.3" => "Dentistry by Oscilloscope", "E2.4" => "The Hymn by Telegraph", "E2.5" => "Going Up",
+    "E3.1" => "The Heavens, Arranged", "E3.2" => "The Party Line", "E3.3" => "The Vault", "E3.4" => "A Private Eclipse", _ => "Something Clever" } }
 fn era_color(e: Era) -> Color { match e { Era::Curator => CREAM, Era::Archivist => COOL } }
 /// Dark rounded plate everything on the HUD sits on, so it reads over any room.
 fn plate(pad: f32) -> impl Bundle {
@@ -155,12 +158,12 @@ fn setup(mut commands: Commands, s: Res<Session>, mut hint: ResMut<HintState>, i
     let gap = Val::Rem(0.7);
     commands.spawn((Left, root(10), Node { position_type: PositionType::Absolute, left: gap, top: gap, flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart, row_gap: Val::Rem(0.45), ..default() }));
     commands.spawn((Right, root(10), Node { position_type: PositionType::Absolute, right: gap, top: gap, column_gap: Val::Rem(0.35), ..default() })).with_children(|p| {
-        for b in [HudBtn::Mute, HudBtn::Journal, HudBtn::Chat, HudBtn::Pause] {
+        for b in [HudBtn::Reveal, HudBtn::Mute, HudBtn::Journal, HudBtn::Chat, HudBtn::Pause] {
             p.spawn((b, Tip::default(), hud_btn(0.0, 2.5))).with_children(|p| {
                 match b {
                     // Speech bubble: no such glyph, so it is drawn.
                     HudBtn::Chat => { p.spawn((Pickable::IGNORE, Node { width: Val::Rem(1.45), height: Val::Rem(1.05), margin: UiRect::bottom(Val::Rem(0.15)), border_radius: BorderRadius { bottom_left: CornerRadius::circular(Val::Rem(0.05)), ..BorderRadius::all(Val::Rem(0.4)) }, align_items: AlignItems::Center, justify_content: JustifyContent::Center, column_gap: Val::Rem(0.14), ..default() }, BackgroundColor(PAPER))).with_children(|p| for _ in 0..3 { p.spawn((Pickable::IGNORE, Node { width: Val::Rem(0.2), height: Val::Rem(0.2), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(INK))); }); }
-                    b => { p.spawn((Pickable::IGNORE, theme::icon(icons.get(match b { HudBtn::Mute => Glyph::Speaker, HudBtn::Journal => Glyph::Book, _ => Glyph::Pause }), 1.5, PAPER))); }
+                    b => { p.spawn((Pickable::IGNORE, theme::icon(icons.get(match b { HudBtn::Reveal => Glyph::Eye, HudBtn::Mute => Glyph::Speaker, HudBtn::Journal => Glyph::Book, _ => Glyph::Pause }), 1.5, PAPER))); }
                 }
                 if b == HudBtn::Mute { p.spawn((Slash, Pickable::IGNORE, Node { border: UiRect::all(px(1)), border_radius: BorderRadius::MAX, ..centred(92.0, 12.0) }, BackgroundColor(CREAM), BorderColor::all(INK), UiTransform::from_rotation(Rot2::degrees(-45.0)), Visibility::Hidden)); }
                 if matches!(b, HudBtn::Journal | HudBtn::Chat) {
@@ -170,11 +173,28 @@ fn setup(mut commands: Commands, s: Res<Session>, mut hint: ResMut<HintState>, i
             });
         }
     });
+    // The thumb controls share a baseline with the inventory. Keep the room clear.
+    commands.spawn((SwapDock, root(10), Node { position_type: PositionType::Absolute, left: gap, bottom: gap, ..default() }));
+    commands.spawn((ZoomDock, root(10), Node {
+        position_type: PositionType::Absolute, right: gap, bottom: gap,
+        align_items: AlignItems::Center, column_gap: px(4), ..default()
+    })).with_children(|p| {
+        for (b, label) in [(HudBtn::ZoomOut, "-"), (HudBtn::Reset, "100%"), (HudBtn::ZoomIn, "+")] {
+            let mut button = p.spawn((b, Tip::default(), hud_btn(0.0, 2.5)));
+            if b == HudBtn::Reset {
+                button.entry::<Node>().and_modify(|mut n| n.flex_direction = FlexDirection::Column);
+                button.with_child((ZoomLabel, Pickable::IGNORE, theme::text(label, 0.96, CREAM), TextLayout::no_wrap()));
+                button.with_child((Pickable::IGNORE, theme::text("RESET", 0.58, PAPER), LetterSpacing::Rem(0.08)));
+            } else {
+                button.with_child((Pickable::IGNORE, theme::text(label, 1.65, PAPER)));
+            }
+        }
+    });
     commands.spawn((Lane, root(58), Node { position_type: PositionType::Absolute, left: px(0), right: px(0), top: gap, flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Rem(0.35), ..default() }))
         .with_child((Notice, Pickable::IGNORE, Node::default()));
     commands.spawn((Strip, root(10), Node { position_type: PositionType::Absolute, left: px(0), right: px(0), bottom: gap, justify_content: JustifyContent::Center, column_gap: Val::Rem(0.4), ..default() }));
-    commands.spawn((Hints, root(9), Node { position_type: PositionType::Absolute, right: gap, bottom: gap, flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Rem(0.3), ..default() }));
-    commands.spawn((Bubbles, root(57), Node { position_type: PositionType::Absolute, left: gap, bottom: gap, flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart, row_gap: Val::Rem(0.4), max_width: Val::Rem(17.0), ..default() }));
+    commands.spawn((Hints, root(9), Node { position_type: PositionType::Absolute, right: gap, bottom: Val::Rem(4.4), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Rem(0.3), ..default() }));
+    commands.spawn((Bubbles, root(57), Node { position_type: PositionType::Absolute, left: gap, bottom: Val::Rem(4.4), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart, row_gap: Val::Rem(0.4), max_width: Val::Rem(17.0), ..default() }));
     commands.spawn((TipBox, root(80), Visibility::Hidden, Node { position_type: PositionType::Absolute, max_width: Val::Rem(17.0), padding: UiRect::axes(Val::Rem(0.7), Val::Rem(0.45)), border: UiRect::all(px(1)), border_radius: BorderRadius::all(Val::Rem(0.5)), flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.15), ..default() }, BackgroundColor(CARD.with_alpha(0.98)), BorderColor::all(BRASS))).with_children(|p| {
         p.spawn((Pickable::IGNORE, theme::text("", 0.8, CREAM)));
         p.spawn((Pickable::IGNORE, theme::text("", 0.7, PAPER)));
@@ -189,25 +209,61 @@ fn hud_btn(pad_x: f32, w: f32) -> impl Bundle {
     (Btn::default(), Node { min_width: Val::Rem(w), height: Val::Rem(2.5), padding: UiRect::horizontal(Val::Rem(pad_x)), column_gap: Val::Rem(0.4), align_items: AlignItems::Center, justify_content: JustifyContent::Center, border: UiRect::all(px(2)), border_radius: BorderRadius::all(Val::Rem(0.75)), ..default() }, BackgroundColor(CARD), BorderColor::all(BRASS))
 }
 
+/// Reserve the ends of the screen for the notch and the home gesture on phones.
+fn layout(compact: Res<theme::Compact>, scale: Res<UiScale>, rem: Res<RemSize>, rig: Res<CamRig>,
+    mut label: Query<&mut Text, With<ZoomLabel>>,
+    mut roots: Query<(&mut Node, Has<Left>, Has<SwapDock>, Has<ZoomDock>, Has<Hints>, Has<Bubbles>, Has<Strip>),
+        (Without<HudBtn>, Or<(With<Left>, With<Right>, With<SwapDock>, With<ZoomDock>, With<Hints>, With<Bubbles>, With<Strip>)>)>,
+    mut buttons: Query<(&HudBtn, &Btn, &Hovered, &mut Node, &mut BackgroundColor, &mut BorderColor)>) {
+    let zoom = (100.0 * CamRig::default().height / rig.height).round() as u32;
+    for mut t in &mut label { t.set_if_neq(Text::new(format!("{zoom}%"))); }
+    let edge = if compact.0 { vw(6) } else { Val::Rem(0.7) };
+    let bottom = if compact.0 { px(20.0 / scale.0) } else { Val::Rem(0.7) };
+    let size = (2.5 * rem.0).max(44.0 / scale.0);
+    for (mut n, left, swap, dock, hints, bubbles, strip) in &mut roots {
+        if !strip {
+            if left || swap || bubbles { if n.left != edge { n.left = edge; } }
+            else if n.right != edge { n.right = edge; }
+        }
+        if swap || dock || strip {
+            if n.bottom != bottom { n.bottom = bottom; }
+        } else if hints || bubbles {
+            let y = px(size + 28.0 / scale.0);
+            if n.bottom != y { n.bottom = y; }
+        }
+    }
+    for (id, btn, hover, mut n, mut bg, mut line) in &mut buttons {
+        let width = px(if *id == HudBtn::Reset { size.max(3.8 * rem.0) } else { size });
+        if n.min_width != width { n.min_width = width; }
+        if n.height != px(size) { n.height = px(size); }
+        let lit = btn.on || hover.0;
+        bg.set_if_neq(BackgroundColor(if btn.on { hex(0x155958) } else if hover.0 { hex(0x374444) } else { CARD }));
+        line.set_if_neq(BorderColor::all(if lit { PAPER } else { BRASS }));
+    }
+}
+
 /// Badge, chapter gears, and either the era swap button (Solo) or the partner's status.
-fn left(mut commands: Commands, s: Res<Session>, set: Res<Settings>, icons: Res<GlyphIcons>, net: Res<NetStatus>, root: Query<Entity, With<Left>>, added: Query<(), Added<Left>>, mut last: Local<Option<(Era, usize, Mode, bool, KeyCode, NetStatus)>>) {
+fn left(compact: Res<theme::Compact>, dock: Query<Entity, With<SwapDock>>, mut commands: Commands, s: Res<Session>, set: Res<Settings>, icons: Res<GlyphIcons>, net: Res<NetStatus>, root: Query<Entity, With<Left>>, added: Query<(), Added<Left>>, mut last: Local<Option<(Era, usize, Mode, bool, KeyCode, NetStatus)>>) {
     let key = (s.era, s.game.progress(), s.mode, s.partner, key_for(Act::SwapEra, &set.bindings), net.clone());
-    if added.is_empty() && last.as_ref() == Some(&key) { return; }
+    if !compact.is_changed() && added.is_empty() && last.as_ref() == Some(&key) { return; }
     let Ok(root) = root.single() else { return };
     let other = s.era.other();
+    let Ok(dock) = dock.single() else { return };
+    commands.entity(dock).despawn_children().with_children(|p| {
+        if s.mode != Mode::Solo { return; }
+        p.spawn((HudBtn::Swap, hud_btn(0.8, 2.5), Tip { title: format!("Visit {}", other.year()), body: format!("Be {} for a while.", other.title()) })).with_children(|p| {
+            p.spawn((Pickable::IGNORE, theme::icon(icons.get(Glyph::Hourglass), 1.45, era_color(other))));
+            p.spawn((Pickable::IGNORE, theme::text(format!("Swap  {}", other.year()), 0.95, era_color(other)), TextLayout::no_wrap()));
+            if !compact.0 { p.spawn(keycap(key_name(key.4))); }
+        });
+    });
     commands.entity(root).despawn_children().with_children(|p| {
         badge(p, s.era);
         p.spawn((Pickable::IGNORE, Node { column_gap: Val::Rem(0.4), align_items: AlignItems::Center, ..default() })).with_children(|p| {
             let ch = s.game.chapter;
             p.spawn((plate(0.45), Hovered::default(), Tip { title: format!("Chapter {}", chapter_numeral(ch)), body: format!("{}. {} of 3 chapters finished.", chapter_name(ch), s.game.progress()) })).insert(Pickable { should_block_lower: false, is_hoverable: true })
                 .with_child((Pickable::IGNORE, Node { align_items: AlignItems::Center, ..default() })).with_children(|p| for i in 0..3 { gear(p, &icons, 1.9, i, s.game.progress()); });
-            if s.mode == Mode::Solo {
-                p.spawn((HudBtn::Swap, hud_btn(0.6, 2.5), Tip { title: format!("Visit {}", other.year()), body: format!("Be {} for a while.", other.title()) })).with_children(|p| {
-                    p.spawn((Pickable::IGNORE, theme::icon(icons.get(Glyph::Hourglass), 1.2, era_color(other))));
-                    p.spawn((Pickable::IGNORE, theme::text(other.year(), 0.85, era_color(other))));
-                    if !cfg!(target_os = "ios") { p.spawn(keycap(key_name(key.4))); }
-                });
-            } else {
+            if s.mode != Mode::Solo {
                 let (g, t) = if s.partner { (Glyph::Check, format!("{} is here", other.title())) } else { (Glyph::Hourglass, format!("{} is away", other.title())) };
                 p.spawn(plate(0.6)).with_children(|p| {
                     p.spawn((Pickable::IGNORE, theme::icon(icons.get(g), 1.1, era_color(other))));
@@ -239,6 +295,10 @@ fn right(s: Res<Session>, set: Res<Settings>, ov: Res<Overlay>, log: Res<ChatLog
             HudBtn::Chat => (format!("Chat ({})", k(Act::Chat)), if s.mode == Mode::Solo { "Talk to yourself, across seventy years." } else { "Shout across seventy years." }, *ov == Overlay::Chat),
             HudBtn::Pause => (format!("Pause ({})", k(Act::Pause)), if s.mode == Mode::Solo { "Time can wait. It usually does." } else { "Your colleague carries on without you." }, *ov == Overlay::Pause),
             HudBtn::Swap => continue,
+            HudBtn::ZoomIn => (format!("Zoom in ({})", k(Act::ZoomIn)), "Move 10% closer.", false),
+            HudBtn::ZoomOut => (format!("Zoom out ({})", k(Act::ZoomOut)), "Step back a little.", false),
+            HudBtn::Reset => (format!("Reset view ({})", k(Act::ResetView)), "Centre the room and restore the camera.", false),
+            HudBtn::Reveal => ("Prop markers".into(), if set.always_markers { "Hide markers." } else { "Show usable objects." }, set.always_markers),
         };
         t.set_if_neq(Tip { title, body: body.into() });
         if btn.on != on { btn.on = on; }
@@ -246,16 +306,16 @@ fn right(s: Res<Session>, set: Res<Settings>, ov: Res<Overlay>, log: Res<ChatLog
 }
 
 /// Item cards of the viewed era. New arrivals pop.
-fn inventory(mut commands: Commands, s: Res<Session>, icons: Res<GlyphIcons>, set: Res<Settings>, mut fresh: ResMut<Fresh>, root: Query<Entity, With<Strip>>, added: Query<(), Added<Strip>>, mut last: Local<Option<(Era, Chapter, Vec<Item>, bool)>>) {
+fn inventory(compact: Res<theme::Compact>, mut commands: Commands, s: Res<Session>, icons: Res<GlyphIcons>, set: Res<Settings>, mut fresh: ResMut<Fresh>, root: Query<Entity, With<Strip>>, added: Query<(), Added<Strip>>, mut last: Local<Option<(Era, Chapter, Vec<Item>, bool)>>) {
     let key = (s.era, s.game.chapter, s.game.inv[s.era.idx()].clone(), set.high_contrast);
-    if added.is_empty() && last.as_ref() == Some(&key) { return; }
+    if !compact.is_changed() && added.is_empty() && last.as_ref() == Some(&key) { return; }
     let Ok(root) = root.single() else { return };
     let known = last.take().filter(|l| added.is_empty() && l.0 == key.0 && l.1 == key.1).map(|l| l.2);
     let ellipse = CornerRadius { x: Val::Rem(1.7), y: Val::Rem(1.15) };
     let radius = BorderRadius { top_left: ellipse, top_right: ellipse, bottom_left: ellipse, bottom_right: ellipse };
     let node = Node { width: Val::Rem(3.7), height: Val::Rem(2.9), border: UiRect::all(px(2)), border_radius: radius, align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
     commands.entity(root).despawn_children().with_children(|p| {
-        for i in 0..key.2.len().max(3) {
+        for i in 0..key.2.len().max(if compact.0 { 0 } else { 3 }) {
             let Some(&item) = key.2.get(i) else {
                 p.spawn((Pickable::IGNORE, node.clone(), BackgroundColor(CARD.with_alpha(0.42)), BorderColor::all(PAPER.with_alpha(0.35)))).with_child((Pickable::IGNORE, Node { width: Val::Rem(0.35), height: Val::Rem(0.35), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(PAPER.with_alpha(0.35))));
                 continue;
@@ -275,9 +335,12 @@ fn inventory(mut commands: Commands, s: Res<Session>, icons: Res<GlyphIcons>, se
 
 fn effects(mut commands: Commands, mut fx: MessageReader<Fx>, s: Res<Session>, set: Res<Settings>, icons: Res<GlyphIcons>, ov: Res<Overlay>, mut log: ResMut<ChatLog>, mut spin: ResMut<Spin>, lane: Query<Entity, With<Lane>>, bubbles: Query<(Entity, Option<&Children>), With<Bubbles>>, mut toasts: Query<(Entity, &Toast, &mut Life)>, alive: Query<(), With<Bubble>>) {
     let Ok(lane) = lane.single() else { return };
+    let mut shown = Vec::new();
     for Fx(e) in fx.read() {
         match e {
             Effect::Toast { era, text } if *era == s.era || s.mode == Mode::Solo => {
+                if shown.contains(&text) { continue; }
+                shown.push(text);
                 let secs = (text.chars().count() as f32 / 14.0 + 1.2).max(2.6);
                 if let Some((_, _, mut l)) = toasts.iter_mut().find(|t| t.1.0 == *text) { l.age = l.age.min(0.3); continue; }
                 let mut old: Vec<_> = toasts.iter().map(|t| (t.2.age, t.0)).collect();
@@ -378,21 +441,27 @@ fn notice(mut commands: Commands, s: Res<Session>, net: Res<NetStatus>, icons: R
 }
 
 /// First-minute control reminders. Each disappears once used; all fade after a while.
-fn hints(mut commands: Commands, time: Res<Time>, s: Res<Session>, set: Res<Settings>, c: Res<Controls>, ov: Res<Overlay>, rig: Res<CamRig>, target: Query<&ComputedUiRenderTargetInfo, With<Hints>>, rem: Res<RemSize>, mut st: ResMut<HintState>, mut intents: MessageReader<Intent>, mut swaps: MessageReader<SwapEra>, root: Query<Entity, With<Hints>>, added: Query<(), Added<Hints>>, mut last: Local<(Vec<usize>, f32)>) {
+fn hints(compact: Res<theme::Compact>, mut commands: Commands, time: Res<Time>, s: Res<Session>, set: Res<Settings>, c: Res<Controls>, ov: Res<Overlay>, rig: Res<CamRig>, target: Query<&ComputedUiRenderTargetInfo, With<Hints>>, rem: Res<RemSize>, mut st: ResMut<HintState>, mut intents: MessageReader<Intent>, mut swaps: MessageReader<SwapEra>, root: Query<Entity, With<Hints>>, added: Query<(), Added<Hints>>, mut last: Local<(Vec<usize>, f32)>) {
     let Ok(root) = root.single() else { return };
     let mut used = st.used;
-    for i in intents.read() { match i.action { Action::Click(_) | Action::Alt(_) | Action::Button(..) => used[0] = true, Action::Ping { .. } => used[3] = true, _ => {} } }
+    for i in intents.read() {
+        if matches!(i.action, Action::Click(_) | Action::Alt(_) | Action::Button(..)) { used[0] = true; }
+        if cfg!(target_os = "ios") { used[4] |= matches!(i.action, Action::Alt(_)); }
+        else { used[3] |= matches!(i.action, Action::Ping { .. }); }
+    }
     if !added.is_empty() { last.1 = rig.yaw; }
     used[0] |= matches!(*ov, Overlay::Panel(_));
     used[1] |= !rig.cinematic && (rig.yaw - last.1).abs() > 0.15;
     used[2] |= swaps.read().count() > 0;
     used[3] |= matches!(*ov, Overlay::PingWheel { .. });
-    used[4] |= c.just(Act::Reveal);
+    if cfg!(target_os = "ios") {
+        used[3] |= (rig.height - CamRig::default().height).abs() > 0.1;
+    } else { used[4] |= c.just(Act::Reveal) || set.always_markers; }
     used[5] |= *ov == Overlay::Journal;
     if used != st.used { st.used = used; }
     if !ov.open() { st.t += time.delta_secs(); }
     let room = target.single().map(|t| t.logical_size().x / rem.0).unwrap_or(64.0);
-    let show: Vec<usize> = if !st.fresh || st.t > 90.0 { vec![] } else { (0..6).filter(|i| !st.used[*i] && (*i != 2 || s.mode == Mode::Solo)).take(if room < 45.0 { 2 } else { 4 }).collect() };
+    let show: Vec<usize> = if !st.fresh || st.t > (if compact.0 { 35.0 } else { 90.0 }) { vec![] } else { (0..6).filter(|i| !st.used[*i] && (*i != 2 || s.mode == Mode::Solo)).take(if compact.0 { 1 } else if room < 45.0 { 2 } else { 4 }).collect() };
     if added.is_empty() && last.0 == show { return; }
     let k = |a| key_name(key_for(a, &set.bindings));
     commands.entity(root).despawn_children().with_children(|p| for i in &show {
@@ -432,12 +501,18 @@ fn shortcuts(c: Res<Controls>, at: Res<AtStart>, focus: Res<InputFocus>, fields:
     else if c.just(Act::Pause) && matches!(*ov, Overlay::None | Overlay::Pause) { toggle(&mut ov, Overlay::Pause); }
 }
 
-fn buttons(mut commands: Commands, mut ev: MessageReader<Pressed>, q: Query<&HudBtn>, chat: Query<&ChatBtn>, mut ov: ResMut<Overlay>, mut set: ResMut<Settings>, s: Res<Session>, mut swap: MessageWriter<SwapEra>, mut intent: MessageWriter<Intent>, mut field: Query<&mut EditableText, With<ChatInput>>) {
+fn buttons(mut view: MessageWriter<View>, slots: Query<&Slot>, mut fresh: ResMut<Fresh>, mut commands: Commands, mut ev: MessageReader<Pressed>, q: Query<&HudBtn>, chat: Query<&ChatBtn>, mut ov: ResMut<Overlay>, mut set: ResMut<Settings>, s: Res<Session>, mut swap: MessageWriter<SwapEra>, mut intent: MessageWriter<Intent>, mut field: Query<&mut EditableText, With<ChatInput>>) {
     for Pressed(e) in ev.read() {
+        if let Ok(slot) = slots.get(*e) { fresh.0 = Some((slot.0, 4.0)); }
         if let Ok(b) = q.get(*e) {
+            if ov.open() { continue; }
             let to = match b {
                 HudBtn::Mute => { set.muted = !set.muted; commands.queue(SaveSettingsDeferred::default()); continue; }
                 HudBtn::Swap => { swap.write(SwapEra); continue; }
+                HudBtn::Reveal => { set.always_markers = !set.always_markers; commands.queue(SaveSettingsDeferred::default()); continue; }
+                HudBtn::ZoomIn => { view.write(View::In); continue; }
+                HudBtn::ZoomOut => { view.write(View::Out); continue; }
+                HudBtn::Reset => { view.write(View::Reset); continue; }
                 HudBtn::Journal => Overlay::Journal, HudBtn::Chat => Overlay::Chat, HudBtn::Pause => Overlay::Pause,
             };
             *ov = if *ov == to { Overlay::None } else { to };

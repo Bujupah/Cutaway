@@ -6,19 +6,29 @@ use bevy::{
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
     ui_widgets::ScrollArea,
-    window::PrimaryWindow,
+    window::{PrimaryWindow, RawHandleWrapper},
 };
+use raw_window_handle::RawWindowHandle;
 
 pub fn plugin(app: &mut App) {
-    app.add_observer(scroll).add_systems(PreUpdate, fit_ui);
+    app.add_observer(attach_scene).add_observer(scroll);
 }
 
-fn fit_ui(window: Single<&Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>) {
-    let factor = (window.height() / 620.)
-        .min(window.width() / 960.)
-        .clamp(0.48, 1.2);
-    if scale.0 != factor {
-        scale.0 = factor;
+fn attach_scene(
+    event: On<Insert<RawHandleWrapper>>,
+    windows: Query<&RawHandleWrapper, With<PrimaryWindow>>,
+    _main_thread: bevy::ecs::system::NonSendMarker,
+) {
+    unsafe extern "C" {
+        fn cutaway_set_game_view(view: *mut std::ffi::c_void);
+    }
+    let Ok(window) = windows.get(event.entity) else {
+        return;
+    };
+    if let RawWindowHandle::UiKit(handle) = window.get_window_handle() {
+        // SAFETY: winit inserts this handle on the main thread. The borrowed
+        // wrapper keeps the UIView alive throughout this synchronous call.
+        unsafe { cutaway_set_game_view(handle.ui_view.as_ptr()) };
     }
 }
 
@@ -46,6 +56,7 @@ pub struct Gesture {
 
 pub fn pointer(
     touches: Res<Touches>,
+    mut events: MessageReader<TouchInput>,
     time: Res<Time<Real>>,
     state: Res<State<AppState>>,
     overlay: Res<Overlay>,
@@ -57,6 +68,10 @@ pub fn pointer(
     mut zoom: MessageWriter<PinchGesture>,
 ) {
     *mouse = Mouse::default();
+    // Bevy retains the previous event's delta until the next touch event.
+    // Holding still after a pinch must not keep zooming on idle frames.
+    let moved = !events.is_empty();
+    events.clear();
     if *state.get() != AppState::Playing || overlay.open() {
         *gesture = Gesture::default();
         if *state.get() == AppState::Intro && touches.any_just_pressed() {
@@ -87,18 +102,18 @@ pub fn pointer(
     };
     mouse.pos = Some(touch.position());
     mouse.world = true;
-    let delta = touch.position() - touch.previous_position();
-    if let Some(other) = touches.iter().find(|t| t.id() != id) {
+    let delta = if moved { touch.delta() } else { Vec2::ZERO };
+    if let Some(other) = touches.iter().find(|t| t.id() != id && !over_ui(t.id())) {
         gesture.multiple = true;
         let old = touch
             .previous_position()
             .distance(other.previous_position());
         let new = touch.position().distance(other.position());
-        if old > 1. && new > 1. {
+        if moved && old > 1. && new > 1. {
             zoom.write(PinchGesture((new / old).ln() / 1.6));
         }
         mouse.pos = Some((touch.position() + other.position()) * 0.5);
-        mouse.delta = (delta + other.position() - other.previous_position()) * 0.5;
+        if moved { mouse.delta = (delta + other.delta()) * 0.5; }
         mouse.drag[2] = true;
     } else if !gesture.multiple {
         gesture.dragged |= touch.start_position().distance(touch.position()) > 7.;

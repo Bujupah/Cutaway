@@ -7,9 +7,11 @@ name = "Cutaway"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "cc",
  "cutaway-server",
  "cutaway-sim",
  "lightyear",
+ "raw-window-handle",
  "rustls",
  "serde",
  "serde_json",

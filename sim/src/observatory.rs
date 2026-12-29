@@ -86,6 +86,8 @@ fn nth<'a>(lines: &[&'a str], n: u32) -> &'a str { lines[n as usize % lines.len(
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Observatory {
+    #[serde(default)]
+    pub(crate) seal: Seal,
     // E3.1. 8 celestial icons sit around the orrery; each ring points at one and casts its shadow on the dome floor.
     // Exactly two icons appear on all three of B's slides: A points one ring at each (any order), then B presses DishControl.
     pub sky: [Glyph; 8],
@@ -161,7 +163,7 @@ impl Observatory {
         let mut grid = VAULT_GLYPHS;
         r.shuffle(&mut grid);
         let target = r.pick(&VAULT_GLYPHS);
-        Self { sky, inner: start[0] as u8, outer: start[1] as u8, slides, slide_on: [false; 3], aperture_open: false,
+        Self { seal: Seal::Idle, sky, inner: start[0] as u8, outer: start[1] as u8, slides, slide_on: [false; 3], aperture_open: false,
             on_phone: [false; 2], rounds, round: 0, phone_done: false,
             fuse_on: false, grid, target, hits: 0, deadline: None, done: false,
             seed: r.next(), rolls: 0, dish_wrong: 0, phone_wrong: 0, vault_wrong: 0, vault_late: 0, pigeon_pats: 0 }
@@ -214,14 +216,18 @@ impl Observatory {
         c.note(r.hearer, &title, format!("I hear: \"{}\" Secretary's note: {}", r.opening, r.note), vec![Glyph::Phone]);
         c.note(r.hearer.other(), &title, format!("Possible endings: {}", r.options.join(" / ")), vec![Glyph::Phone]);
     }
-    fn both_tracks_done(&self, c: &mut Ctx) {
-        if self.aperture_open && self.phone_done { c.toast_in(Era::Archivist, "The fusebox has begun to look expectant."); }
+    fn both_tracks_done(&mut self, c: &mut Ctx) {
+        if self.aperture_open && self.phone_done { self.seal.reveal(c); }
     }
 
     pub fn apply(&mut self, a: &Action, c: &mut Ctx) -> bool {
         if self.done { return false; }
         if c.relaxed { self.deadline = None; }
         match a {
+            Action::Button(PropId::Blueprint, id) => {
+                if self.seal.press(*id, c) { c.say("The shutters agree. Time to fit that fuse in 1994."); }
+                false
+            }
             Action::Tick => { self.tick(c); false }
             Action::Click(id) | Action::Alt(id) | Action::Button(id, _) | Action::Text(id, _) if !Self::here(c.era, *id) => false,
             Action::Click(PropId::OrreryInner) => { self.turn(true, 1, c); false }
@@ -335,6 +341,7 @@ impl Observatory {
         if self.fuse_on { c.toast("The fuse is in. Please do not admire it with your fingers."); return; }
         if !self.phone_done { c.toast("One fuse short. The telephone may know something about it."); return; }
         if !self.aperture_open { c.toast("The vault wants moonlight first. The aperture is still shut."); return; }
+        if self.seal.active() { c.toast("Set the shutters on the shared blueprint before fitting the fuse."); return; }
         c.take(Era::Archivist, Item::FuseKey);
         self.fuse_on = true;
         c.sfx(Sfx::PowerUp);
@@ -469,7 +476,7 @@ impl Observatory {
             PropId::Projector => !self.aperture_open && self.slide_on != [false; 3],
             PropId::DishControl => !self.aperture_open && self.slide_on == [true; 3],
             PropId::Phone => !self.phone_done && (!self.on_phone[era.idx()] || self.call().is_some()),
-            PropId::Fusebox => self.aperture_open && self.phone_done && !self.fuse_on,
+            PropId::Fusebox => self.aperture_open && self.phone_done && !self.seal.active() && !self.fuse_on,
             PropId::VaultMonitor | PropId::VaultDial => self.target_for(era).is_some(),
             PropId::VaultKey(_) => self.vault_live() && era == self.presser(),
             _ => false,
@@ -477,6 +484,7 @@ impl Observatory {
     }
 
     pub fn objective(&self, era: Era) -> String {
+        if self.seal.active() { return self.seal.objective(era); }
         if self.done { return "The vault is open. Do step back.".into(); }
         let a = era == Era::Curator;
         if self.fuse_on {
@@ -502,6 +510,7 @@ impl Observatory {
     }
 
     pub fn solve(&self, _inv: &[Vec<Item>; 2]) -> Option<(Era, Action)> {
+        if let Some(step) = self.seal.solve() { return Some(step); }
         if self.done { return None; }
         self.solve_sky().or_else(|| self.solve_phone()).or_else(|| Some(self.solve_vault()))
     }

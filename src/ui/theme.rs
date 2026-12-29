@@ -88,11 +88,48 @@ fn lift(c: Color) -> Color {
     o
 }
 
+/// Use the camera so captures and small desktop windows get the same treatment as phones.
+#[derive(Resource, Default, PartialEq)]
+pub struct Compact(pub bool);
+
+fn fit_ui(camera: Query<&Camera, With<crate::bridge::camera::MainCam>>, mut scale: ResMut<UiScale>, mut compact: ResMut<Compact>) {
+    let Some(size) = camera.single().ok().and_then(Camera::logical_viewport_size) else { return };
+    if size.min_element() <= 0.0 { return; }
+    let factor = (size.y / 520.0).min(size.x / 900.0).clamp(0.5, 1.0);
+    if scale.0 != factor { scale.0 = factor; }
+    compact.set_if_neq(Compact(cfg!(target_os = "ios") || size.y < 600.0 || size.x < 1000.0));
+}
+
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Look>().add_systems(PreUpdate, look)
+    app.add_systems(Update, touch_targets.after(Flow::React));
+    app.init_resource::<Compact>().init_resource::<Look>().add_systems(PreUpdate, (look, fit_ui))
         .add_systems(Update, (rem, thumbs, (cards, pop, buttons, inks, tips).chain().after(Flow::React)))
         .add_systems(PostUpdate, clean_all.before(bevy::ui::UiSystems::Prepare));
 }
+/// Keep the authored minimum for large tiles and restore it on a wider window.
+#[derive(Component)]
+struct OriginalMinimum(Val);
+fn touch_targets(compact: Res<Compact>, scale: Res<UiScale>, rem: Res<RemSize>,
+    mut buttons: Query<(Entity, &mut Node, Option<&OriginalMinimum>), With<Btn>>, mut commands: Commands) {
+    let minimum = 44.0 / scale.0;
+    for (e, mut n, original) in &mut buttons {
+        let authored = original.map_or(n.min_height, |m| m.0);
+        let height = match authored {
+            Val::Auto => 0.0,
+            Val::Px(px) => px,
+            Val::Rem(r) => r * rem.0,
+            _ => continue,
+        };
+        if compact.0 && height < minimum {
+            if original.is_none() { commands.entity(e).try_insert(OriginalMinimum(authored)); }
+            if n.min_height != px(minimum) { n.min_height = px(minimum); }
+        } else if original.is_some() {
+            n.min_height = authored;
+            commands.entity(e).try_remove::<OriginalMinimum>();
+        }
+    }
+}
+
 fn clean_all(mut q: Query<&mut Text, Changed<Text>>) { for mut t in &mut q { if !t.0.is_ascii() { t.0 = clean(&t.0); } } }
 fn rem(s: Res<Settings>, mut r: ResMut<RemSize>) { let v = 20.0 * s.text_scale.clamp(0.8, 2.0); if r.0 != v { r.0 = v; } }
 fn look(s: Res<Settings>, session: Res<Session>, state: Res<State<AppState>>, mut l: ResMut<Look>) {

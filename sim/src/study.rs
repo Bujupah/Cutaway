@@ -12,6 +12,8 @@ const RELAXED_MS: u64 = 60_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Study {
+    #[serde(default)]
+    pub(crate) seal: Seal,
     // E1.1 The Split Train Ticket. A's half: 4 symbols, each with a distinct notch count 1..=4, in scrambled order.
     // B's half: the notch counts in punching order. Code = symbols sorted into B's order.
     pub ticket: [(Glyph, u8); 4],
@@ -97,7 +99,7 @@ impl Study {
         let code = chars[..6].iter().collect();
         let mirror_first = r.below(2) == 0;
         let target = (13 + r.below(11) as u8, 15 * r.below(4) as u8);
-        Self { ticket, punch_order, dial, portrait_open: false, reader_tugs: 0, clock_entry: vec![], wall_clock_open: false,
+        Self { seal: Seal::Idle, ticket, punch_order, dial, portrait_open: false, reader_tugs: 0, clock_entry: vec![], wall_clock_open: false,
             furnace_lit: false, bellows: 0, breaker_glyph, breaker_target, flue_order, breakers: [1; 3], power: false, cog_taken: false,
             code, mirror_first, printer_read: false, crow_open: false, mirror_turned: false, terminal_ok: false,
             target, display_read: false, cog_fitted: false, hands: (12, 0), clock_ok: false, handle_fitted: false, levers: [None; 2], done: false,
@@ -120,7 +122,7 @@ impl Study {
     fn half(&self, first: bool) -> String { self.code.chars().skip(if first { 0 } else { 3 }).take(3).collect() }
     /// Target on a twelve-hour face.
     fn target12(&self) -> (u8, u8) { ((self.target.0 + 11) % 12 + 1, self.target.1) }
-    pub fn levers_live(&self) -> bool { self.terminal_ok && self.clock_ok && self.handle_fitted && !self.done }
+    pub fn levers_live(&self) -> bool { self.terminal_ok && self.clock_ok && self.handle_fitted && !self.seal.active() && !self.done }
 
     fn vary<'a>(&mut self, lines: &[&'a str]) -> &'a str {
         let line = lines[self.quips as usize % lines.len()];
@@ -136,6 +138,10 @@ impl Study {
     pub fn apply(&mut self, a: &Action, c: &mut Ctx) -> bool {
         if self.done { return false; }
         self.release_stale_levers(c);
+        if let Action::Button(PropId::Blueprint, id) = a {
+            if self.seal.press(*id, c) { c.say("The parade is through. The exit levers have permission to move."); }
+            return false;
+        }
         match (c.era, a) {
             (_, Action::Click(PropId::Tube)) => { c.sfx_me(Sfx::Tube); self.quip(c, &[
                 "The tube inhales, considers your request, and declines.",
@@ -268,7 +274,7 @@ impl Study {
                 self.clock_ok = true;
                 c.sfx(Sfx::ClockChime);
                 c.give(Era::Curator, Item::Chronokey);
-                c.toast("The case springs open. The exit lever unlocks itself.");
+                c.toast("The case springs open. The clock releases its catch.");
                 c.say("The clocks agree. An historic first for this building.");
             } else {
                 self.sputter(c, &[
@@ -372,6 +378,7 @@ impl Study {
             self.terminal_ok = true;
             c.sfx(Sfx::Success);
             c.solved("E1.3");
+            self.seal.reveal(c);
             c.give(Era::Archivist, Item::ValveHandle);
             c.say("Access granted. The crow sends its regards, and an invoice.");
             return;
@@ -421,6 +428,7 @@ impl Study {
             }
             return false;
         }
+        if self.seal.active() { c.toast("The brass parade on the shared blueprint holds the door shut."); return false; }
         if !self.levers_live() {
             c.sfx_me(Sfx::Clunk);
             if c.era == Era::Curator && !self.clock_ok {
@@ -535,6 +543,7 @@ impl Study {
 
     pub fn active(&self, era: Era, id: PropId) -> bool {
         if self.done { return false; }
+        if id == PropId::Blueprint { return self.seal.active(); }
         let lever = self.levers_live() && self.levers[era.idx()].is_none();
         match (era, id) {
             (Era::Curator, PropId::Portrait) => !self.portrait_open,
@@ -557,6 +566,7 @@ impl Study {
     }
 
     pub fn objective(&self, era: Era) -> String {
+        if self.seal.active() { return self.seal.objective(era); }
         if self.done { return "The attic stairs are down. After you.".into(); }
         if self.levers_live() {
             return if self.levers[era.idx()].is_some() { "Your lever is down. Encourage your colleague." } else { "Pull both exit levers at the same moment. Counting aloud is permitted." }.into();
@@ -617,6 +627,7 @@ impl Study {
     }
     /// The next correct action from any reachable state.
     pub fn solve(&self, _inv: &[Vec<Item>; 2]) -> Option<(Era, Action)> {
+        if let Some(step) = self.seal.solve() { return Some(step); }
         use Era::*;
         if self.done { return None; }
         if let Some(s) = self.solve_ticket().or_else(|| self.solve_chimney()) { return Some(s); }

@@ -2,7 +2,7 @@
 
 Asymmetric two-player co-op puzzle game in Bevy 0.20.1. One manor, two eras: the Curator (1924, warm) and the
 Archivist (1994, cool). Each sees only their own diorama; every lock in one era depends on information or an action in
-the other. Three chapters (Study, Clocktower, Observatory), 11 enigmas (E1.1 to E3.3), an intro and a victory cinematic.
+the other. Three chapters (Study, Clocktower, Observatory), 14 enigmas (5, 5 and 4), an intro and a victory cinematic.
 Design rules: no failure penalty (wrong = comedic sputter + instant reset), no soft-locks (nothing is consumed before it
 is installed for good), both players always have something to do, nothing relies on colour alone, max 3 flashes/second.
 
@@ -25,6 +25,7 @@ serde snapshot on join. Frame order is `core::Flow`: Input -> Net -> Apply -> Re
 | src/online.rs | the game's side of it; both players are `Mode::Join` |
 | src/playtest.rs | plays the game through the real input path |
 | sim/src/{study,clocktower,observatory}.rs | puzzle logic, text, panels, solver per chapter |
+| sim/src/blueprint.rs | Seeded blueprint puzzles, era-specific clues and solver. Button IDs 0 through 7 remain chalk stamps. |
 | src/core.rs | Session, AppState, Overlay, messages, authoritative pipeline |
 | src/kit.rs | geometry kit and state bindings used by rooms |
 | src/rooms/*_a.rs, *_b.rs | dioramas (a = 1924, b = 1994) |

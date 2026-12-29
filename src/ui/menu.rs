@@ -101,13 +101,13 @@ fn backdrop(time: Res<Time>, set: Res<Settings>, mut b: ResMut<Backdrop>, mut ri
 
 // ---------------------------------------------------------------- pages
 
-fn menu_ui(mut commands: Commands, state: Res<State<AppState>>, ov: Res<Overlay>, set: Res<Settings>, status: Res<NetStatus>, title: Res<Title>, icons: Res<GlyphIcons>, q: Query<Entity, With<MenuRoot>>, mut m: ResMut<Menu>, mut focus: ResMut<Focus>) {
+fn menu_ui(compact: Res<theme::Compact>, mut commands: Commands, state: Res<State<AppState>>, ov: Res<Overlay>, set: Res<Settings>, status: Res<NetStatus>, title: Res<Title>, icons: Res<GlyphIcons>, q: Query<Entity, With<MenuRoot>>, mut m: ResMut<Menu>, mut focus: ResMut<Focus>) {
     if *state.get() != AppState::Menu || *ov != Overlay::None {
         for e in &q { commands.entity(e).despawn(); }
         if !m.built.is_empty() { m.built.clear(); }
         return;
     }
-    let big = set.text_scale > 1.3 || cfg!(target_os = "ios");
+    let big = set.text_scale > 1.3 || compact.0;
     let key = format!("{:?} {:?} {:?} {big}", m.page, m.era, *status);
     if key == m.built { return; }
     for e in &q { commands.entity(e).despawn(); }

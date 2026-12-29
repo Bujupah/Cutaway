@@ -49,20 +49,21 @@ fn open(mouse: Res<Mouse>, mut c: ResMut<Controls>, h: Res<Hover>, s: Res<Sessio
 fn sector(d: Vec2) -> usize { ((d.x.atan2(-d.y) / FRAC_PI_2).round() as i32).rem_euclid(4) as usize }
 fn petal_dir(i: usize) -> Vec2 { [Vec2::NEG_Y, Vec2::X, Vec2::Y, Vec2::NEG_X][i] }
 
-fn wheel(time: Res<Time<Real>>, mouse: Res<Mouse>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>, set: Res<Settings>, rem: Res<RemSize>, icons: Res<GlyphIcons>, s: Res<Session>, mut c: ResMut<Controls>, mut ov: ResMut<Overlay>, cam: Query<&Camera, With<MainCam>>,
+fn wheel((scale, time): (Res<UiScale>, Res<Time<Real>>), mouse: Res<Mouse>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>, set: Res<Settings>, rem: Res<RemSize>, icons: Res<GlyphIcons>, s: Res<Session>, mut c: ResMut<Controls>, mut ov: ResMut<Overlay>, cam: Query<&Camera, With<MainCam>>,
     mut q: Query<(Entity, &mut Wheel)>, mut body: Query<&mut UiTransform, (With<WheelBody>, Without<Petal>)>, mut petals: Query<(&Petal, &mut UiTransform, &mut BackgroundColor, &mut BorderColor), Without<WheelBody>>, mut out: MessageWriter<Intent>, mut commands: Commands) {
     let Overlay::PingWheel { pos, prop, screen } = *ov else { for (e, _) in &q { commands.entity(e).despawn(); } return };
     let Ok((_, mut w)) = q.single_mut() else {
         let view = cam.single().ok().and_then(|c| c.logical_viewport_size()).unwrap_or(vec2(1280.0, 800.0));
+        let view = view / scale.0;
         let m = Vec2::splat(rem.0 * (R + PETAL / 2.0 + 2.2)).min(view / 2.0);
-        spawn_wheel(&mut commands, &icons, screen.clamp(m, view - m), tint(s.era));
+        spawn_wheel(&mut commands, &icons, (screen / scale.0).clamp(m, view - m), tint(s.era));
         return;
     };
     w.age += time.delta_secs();
     if w.from.is_none() { w.from = mouse.pos; }
     let first = w.age <= time.delta_secs();
     // Pointer (once it has moved), arrows, stick.
-    let off = mouse.pos.map(|p| (p - w.center) / rem.0);
+    let off = mouse.pos.map(|p| (p / scale.0 - w.center) / rem.0);
     if mouse.pos != w.from && let Some(d) = off { w.from = Some(Vec2::MAX); w.sel = (d.length() > HUB && d.length() < REACH).then(|| sector(d)); if mouse.delta == Vec2::ZERO { w.from = mouse.pos; } }
     for (i, a) in [Act::Up, Act::Right, Act::Down, Act::Left].into_iter().enumerate() { if c.take(a) { w.sel = Some(i); w.from = mouse.pos; } }
     let digit = [(KeyCode::Digit1, KeyCode::Numpad1), (KeyCode::Digit2, KeyCode::Numpad2), (KeyCode::Digit3, KeyCode::Numpad3), (KeyCode::Digit4, KeyCode::Numpad4)].iter().position(|k| keys.any_just_pressed([k.0, k.1]));
@@ -163,17 +164,18 @@ fn edge(p: Vec2, lo: Vec2, hi: Vec2) -> (Vec2, Option<Vec2>) {
     let d = p - c;
     (c + d / (d.abs() / half).max_element().max(1e-3), Some(d.normalize_or(Vec2::NEG_Y)))
 }
-fn follow(time: Res<Time>, s: Res<Session>, set: Res<Settings>, rem: Res<RemSize>, cam: Query<(&Camera, &Transform), With<MainCam>>, mut q: Query<(Entity, &mut Ping, &mut Node, &mut Visibility, &Children), (Without<Pin>, Without<Stem>, Without<Edge>, Without<Ring>)>,
+fn follow(scale: Res<UiScale>, time: Res<Time>, s: Res<Session>, set: Res<Settings>, rem: Res<RemSize>, cam: Query<(&Camera, &Transform), With<MainCam>>, mut q: Query<(Entity, &mut Ping, &mut Node, &mut Visibility, &Children), (Without<Pin>, Without<Stem>, Without<Edge>, Without<Ring>)>,
     mut pins: Query<(&mut UiTransform, &mut Node), (With<Pin>, Without<Ring>, Without<Edge>)>, mut rings: Query<(&Ring, &mut UiTransform, &mut BorderColor, &mut Visibility), (Without<Pin>, Without<Edge>)>, mut stems: Query<&mut Visibility, (With<Stem>, Without<Ring>, Without<Edge>)>, mut edges: Query<(&mut UiTransform, &mut Node, &mut Visibility), (With<Edge>, Without<Pin>, Without<Ring>, Without<Stem>)>, mut commands: Commands) {
     let Ok((cam, tf)) = cam.single() else { return };
     let gt = GlobalTransform::from(*tf);
     let view = cam.logical_viewport_size().unwrap_or(vec2(1280.0, 800.0));
+    let view = view / scale.0;
     for (e, mut p, mut n, mut v, kids) in &mut q {
         p.age += time.delta_secs();
         if p.age > LIFE { commands.entity(e).despawn(); continue; }
         let Ok(at) = cam.world_to_viewport(&gt, room_origin(s.era) + p.local) else { continue };
         // The pin floats above its point, so the top margin is larger.
-        let (q, dir) = edge(at, vec2(6.2, 7.0) * rem.0, view - vec2(6.2, 3.0) * rem.0);
+        let (q, dir) = edge(at / scale.0, vec2(6.2, 7.0) * rem.0, view - vec2(6.2, 3.0) * rem.0);
         n.left = px(q.x); n.top = px(q.y); v.set_if_neq(Visibility::Inherited);
         let pop = if set.reduce_motion { 1.0 } else { let x = (p.age / 0.28).min(1.0); 1.0 + 2.2 * (x - 1.0).powi(3) + 1.2 * (x - 1.0).powi(2) };
         let out = ((LIFE - p.age) / 0.25).min(1.0);

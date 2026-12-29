@@ -1,4 +1,6 @@
 //! Authoritative puzzle state. `Game::apply` is the single entry point; it is deterministic.
+mod blueprint;
+use blueprint::Seal;
 pub mod rng;
 pub mod study;
 pub mod clocktower;
@@ -9,7 +11,7 @@ pub use types::*;
 use serde::{Deserialize, Serialize};
 
 /// Context handed to chapter code while applying one action.
-pub struct Ctx<'a> { pub t: u64, pub era: Era, pub relaxed: bool, pub sync_ms: u64, pub chapter: Chapter, pub fx: &'a mut Vec<Effect>, pub inv: &'a mut [Vec<Item>; 2], pub journal: &'a mut [Vec<JournalEntry>; 2] }
+pub struct Ctx<'a> { pub seed: u64, pub t: u64, pub era: Era, pub relaxed: bool, pub sync_ms: u64, pub chapter: Chapter, pub fx: &'a mut Vec<Effect>, pub inv: &'a mut [Vec<Item>; 2], pub journal: &'a mut [Vec<JournalEntry>; 2] }
 impl Ctx<'_> {
     /// Sound both eras hear.
     pub fn sfx(&mut self, sfx: Sfx) { self.fx.push(Effect::Sfx { sfx, era: None }); }
@@ -74,7 +76,7 @@ impl Game {
             Action::Quick(i) => if let Some((_, t)) = QUICK_CHAT.get(*i as usize) { fx.push(Effect::Chat { from: s.era, text: (*t).into() }); },
             Action::SetRelaxed(r) => self.relaxed = *r,
             Action::SetSyncWindow(n) => self.sync_secs = (*n).clamp(6, 12),
-            Action::Button(PropId::Blueprint, i) => if let Some(x) = self.stamps.get_mut(*i as usize) {
+            Action::Button(PropId::Blueprint, i @ 0..=7) => if let Some(x) = self.stamps.get_mut(*i as usize) {
                 *x = (*x + 1) % STAMPS.len() as u8;
                 fx.push(Effect::Sfx { sfx: Sfx::PaperSlap, era: None });
             },
@@ -85,7 +87,7 @@ impl Game {
             }
             _ => {
                 let chapter = self.chapter;
-                let mut c = Ctx { t: self.now, era: s.era, relaxed: self.relaxed, sync_ms: self.sync_secs as u64 * 1000, chapter, fx: &mut fx, inv: &mut self.inv, journal: &mut self.journal };
+                let mut c = Ctx { seed: self.seed, t: self.now, era: s.era, relaxed: self.relaxed, sync_ms: self.sync_secs as u64 * 1000, chapter, fx: &mut fx, inv: &mut self.inv, journal: &mut self.journal };
                 let done = match chapter {
                     Chapter::Study => self.study.apply(&s.action, &mut c),
                     Chapter::Clocktower => self.tower.apply(&s.action, &mut c),
@@ -103,22 +105,34 @@ impl Game {
         fx
     }
 
+    fn seal(&self) -> &Seal {
+        match self.chapter {
+            Chapter::Study => &self.study.seal,
+            Chapter::Clocktower => &self.tower.seal,
+            Chapter::Observatory => &self.obs.seal,
+            Chapter::Victory => &Seal::Idle,
+        }
+    }
+
     /// Close-up panel for a prop, if clicking it should open one right now. `None` => the click is sent as `Action::Click`.
     pub fn panel(&self, era: Era, id: PropId) -> Option<Panel> {
         if id == PropId::Blueprint {
             let b = self.stamps.iter().enumerate().map(|(i, s)| PButton::new(i as u8, STAMPS[*s as usize], if *s == 0 { "blank" } else { "" })).collect();
-            return Some(Panel { title: "Shared Blueprint".into(), items: vec![PItem::Text("Chalk stamps appear in both eras. Nobody knows how. Click a square to change it.".into()), PItem::Buttons(b)] });
+            let mut items = self.seal().items(era);
+            items.push(PItem::Text("Shared chalk marks  /  Choose a square to change it in both eras.".into()));
+            items.push(PItem::Buttons(b));
+            return Some(Panel { title: self.seal().title().into(), items });
         }
         match self.chapter { Chapter::Study => self.study.panel(era, id), Chapter::Clocktower => self.tower.panel(era, id), Chapter::Observatory => self.obs.panel(era, id), Chapter::Victory => None }
     }
     /// Player-facing name of a prop (tooltip).
     pub fn label(&self, era: Era, id: PropId) -> String {
-        match id { PropId::Blueprint => return "Shared blueprint".into(), PropId::Goose => return "Clockwork goose".into(), _ => {} }
+        match id { PropId::Blueprint => return self.seal().title().into(), PropId::Goose => return "Clockwork goose".into(), _ => {} }
         match self.chapter { Chapter::Study => self.study.label(era, id), Chapter::Clocktower => self.tower.label(era, id), Chapter::Observatory => self.obs.label(era, id), Chapter::Victory => String::new() }
     }
     /// Whether interacting is currently useful (drives highlight markers; never blocks clicks).
     pub fn active(&self, era: Era, id: PropId) -> bool {
-        match id { PropId::Blueprint | PropId::Goose => return false, _ => {} }
+        match id { PropId::Blueprint => return self.seal().active(), PropId::Goose => return false, _ => {} }
         match self.chapter { Chapter::Study => self.study.active(era, id), Chapter::Clocktower => self.tower.active(era, id), Chapter::Observatory => self.obs.active(era, id), Chapter::Victory => false }
     }
     /// One or two short lines: what this player could do next. Shown in the journal.

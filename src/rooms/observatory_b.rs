@@ -304,7 +304,7 @@ fn fusebox(k: &mut Kit) {
             // Socket, and the fuse once fitted.
             for y in [0.02, 0.6] { k.cube(vec3(0.34, 0.12, 0.18), vec3(-0.24, y, 0.4), COPPER); }
             let gap = k.cube(vec3(0.24, 0.44, 0.04), vec3(-0.24, 0.31, 0.33), Mat::new(0x10161C));
-            k.glow(gap, AMBER, |g| if g.obs.aperture_open && g.obs.phone_done && !g.obs.fuse_on { 1.6 } else { 0.0 });
+            k.glow(gap, AMBER, |g| if g.active(Era::Archivist, PropId::Fusebox) { 1.6 } else { 0.0 });
             let fuse = k.group(vec3(-0.24, 0.31, 0.46));
             k.show(fuse, |g| g.obs.fuse_on);
             k.on(fuse, |k| { k.cyl(0.12, 0.44, Vec3::ZERO, Mat::new(0xFFD98A).glow(2.5)); for y in [-0.24, 0.24] { k.cyl(0.14, 0.12, Vec3::Y * y, BRASS); } });

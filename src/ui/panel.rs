@@ -21,9 +21,9 @@ struct Open { key: Option<(PropId, Era)>, root: Option<Entity>, body: Option<Ent
     Plastic, /// cyanotype
     Blueprint }
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Sty { stuff: Stuff, id: PropId, era: Era, hc: bool, ink: Color, soft: Color, accent: Color, line: Color, tile: Color }
+struct Sty { small: bool, stuff: Stuff, id: PropId, era: Era, hc: bool, ink: Color, soft: Color, accent: Color, line: Color, tile: Color }
 impl Sty {
-    fn new(id: PropId, era: Era, hc: bool) -> Self {
+    fn new(id: PropId, era: Era, hc: bool, small: bool) -> Self {
         let stuff = if id == PropId::Blueprint { Stuff::Blueprint } else if era == Era::Curator { Stuff::Museum } else { Stuff::Plastic };
         let [ink, soft, accent, line, tile] = match (hc, stuff) {
             (true, Stuff::Museum) => [0x000000, 0x000000, 0x000000, 0x000000, 0xFFFFFF],
@@ -32,7 +32,7 @@ impl Sty {
             (_, Stuff::Plastic) => [0xD9F3E0, 0x9CC7AC, 0x86F2A8, 0x3E6B58, 0x16261F],
             (_, Stuff::Blueprint) => [0xF0F7FF, 0xBCD6F2, 0xFFFFFF, 0x7FA8D6, 0x1B4A80],
         }.map(hex);
-        Self { stuff, id, era, hc, ink, soft, accent, line, tile }
+        Self { small, stuff, id, era, hc, ink, soft, accent, line, tile }
     }
 }
 
@@ -67,7 +67,7 @@ fn input(open: Res<Open>, keys: Res<ButtonInput<KeyCode>>, mut c: ResMut<Control
     if close { *ov = Overlay::None; c.just.remove(&Act::Back); }
 }
 
-fn sync(mut commands: Commands, time: Res<Time<Real>>, s: Res<Session>, mut ov: ResMut<Overlay>, mut open: ResMut<Open>, icons: Res<GlyphIcons>, mut focus: ResMut<InputFocus>, mut texts: Query<&mut Text>, look: Res<Look>, kids: Query<&Children>) {
+fn sync(screen: Res<theme::Compact>, mut commands: Commands, time: Res<Time<Real>>, s: Res<Session>, mut ov: ResMut<Overlay>, mut open: ResMut<Open>, icons: Res<GlyphIcons>, mut focus: ResMut<InputFocus>, mut texts: Query<&mut Text>, look: Res<Look>, kids: Query<&Children>) {
     let want = if let Overlay::Panel(id) = *ov { Some((id, s.era)) } else { None };
     if want != open.key {
         if let Some(r) = open.root.take() { commands.entity(r).try_despawn(); focus.clear(); }
@@ -75,14 +75,20 @@ fn sync(mut commands: Commands, time: Res<Time<Real>>, s: Res<Session>, mut ov: 
         let Some((id, era)) = want else { return };
         let Some(p) = s.game.panel(era, id) else { *ov = Overlay::None; return };
         open.key = want;
-        build(&mut commands, &mut open, p, &icons, &mut focus, Sty::new(id, era, look.contrast));
+        build(&mut commands, &mut open, p, &icons, &mut focus, Sty::new(id, era, look.contrast, screen.0));
         return;
     }
     let Some((id, era)) = open.key else { return };
-    if open.sty.is_some_and(|x| x.hc != look.contrast) { open.key = None; return; }
+    if open.sty.is_some_and(|x| x.hc != look.contrast || (x.small != screen.0 && id != PropId::Terminal)) { open.key = None; return; }
     let Some(p) = s.game.panel(era, id) else { open.gone += time.delta_secs(); if open.gone > LINGER { *ov = Overlay::None; } return };
     open.gone = 0.0;
     if p == open.shown { return; }
+    // The chalk pad remains usable after the puzzle. Close the solved layer
+    // before a repeated tap can hit a newly exposed stamp.
+    if id == PropId::Blueprint && !s.game.active(era, id) && p.title != open.shown.title {
+        *ov = Overlay::None;
+        return;
+    }
     if p.title != open.shown.title && let Some(mut t) = open.title.and_then(|t| texts.get_mut(t).ok()) { t.0 = clean(&heading(&p.title, open.sty)); }
     // Only rows that changed are replaced, so typed text, focus and scroll survive.
     let (body, sty) = (open.body.unwrap(), open.sty.unwrap());
@@ -126,7 +132,10 @@ fn build(commands: &mut Commands, open: &mut Open, p: Panel, icons: &GlyphIcons,
         (_, Stuff::Plastic) => (fade(hex(0xDCD6C6), hex(0xB4AE9D)), fade(hex(0xF7F4EA), hex(0x7D786C)), hex(0xB5AF9E)),
         (_, Stuff::Blueprint) => (fade(hex(0x21588F), hex(0x163F70)), fade(hex(0xEAF3FF), hex(0xBCD6F2)), Color::WHITE),
     };
-    let card = commands.spawn((theme::PopIn::default(), Node { width: Val::Rem(37.0), max_width: percent(94), max_height: percent(94), flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.8), padding: UiRect::all(Val::Rem(if sty.stuff == Stuff::Plastic { 0.9 } else { 1.5 })), border: UiRect::all(px(border)), border_radius: radius, ..default() },
+    // Use landscape width for choices so a full dial can sit in one row.
+    let width = if sty.small { 48.0 } else { 37.0 };
+    let pad = if sty.stuff == Stuff::Plastic { 0.9 } else if sty.small { 1.0 } else { 1.5 };
+    let card = commands.spawn((theme::PopIn::default(), Node { width: Val::Rem(width), max_width: percent(if sty.small { 88 } else { 94 }), max_height: percent(94), flex_direction: FlexDirection::Column, row_gap: Val::Rem(if sty.small { 0.45 } else { 0.8 }), padding: UiRect::all(Val::Rem(pad)), border: UiRect::all(px(border)), border_radius: radius, ..default() },
         BackgroundGradient(vec![fill]), BorderColor::all(line), BorderGradient(vec![edge]), BoxShadow(vec![shadow(Color::BLACK.with_alpha(0.5), 14.0, -4.0, 34.0), shadow(Color::BLACK.with_alpha(0.55), 2.0, 1.0, 0.0)]))).id();
     commands.entity(root).add_child(card);
     if sty.stuff != Stuff::Plastic {
@@ -142,10 +151,10 @@ fn build(commands: &mut Commands, open: &mut Open, p: Panel, icons: &GlyphIcons,
     }
     let title = commands.spawn((theme::text(heading(&p.title, Some(sty)), if sty.stuff == Stuff::Plastic { 1.15 } else { 1.25 }, on_shell), LetterSpacing::Rem(if sty.stuff == Stuff::Plastic { 0.02 } else { 0.11 }), Node { flex_grow: 1.0, flex_shrink: 1.0, min_width: px(0), ..default() })).id();
     let year = commands.spawn((theme::text(sty.era.year(), 0.8, if sty.stuff == Stuff::Plastic && !sty.hc { hex(0x3C4340) } else { sty.soft }), LetterSpacing::Rem(0.08))).id();
-    let close = commands.spawn((Btn::default(), BtnSkin::era(sty.era), Node { padding: UiRect::all(Val::Rem(0.35)), ..theme::btn_node() }, BorderColor::DEFAULT, CloseBtn, FocusLast, theme::Tip("Close (Esc)".into()))).with_child(theme::icon(icons.get(Glyph::Cross), 1.2, sty.ink)).id();
+    let close = commands.spawn((Btn::default(), BtnSkin::era(sty.era), Node { min_width: Val::Rem(3.0), padding: UiRect::all(Val::Rem(0.35)), ..theme::btn_node() }, BorderColor::DEFAULT, CloseBtn, FocusLast, theme::Tip(if cfg!(target_os = "ios") { "Close" } else { "Close (Esc)" }.into()))).with_child(theme::icon(icons.get(Glyph::Cross), 1.2, sty.ink)).id();
     commands.entity(head).add_children(&[title, year, close]);
     commands.entity(card).add_child(head);
-    let body = commands.spawn((Node { flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.95), min_height: px(0), flex_shrink: 1.0, overflow: Overflow::scroll_y(), padding: if sty.stuff == Stuff::Plastic { UiRect::all(Val::Rem(1.0)) } else { UiRect::axes(Val::Rem(0.5), Val::Rem(0.5)) }, border: UiRect::all(px(if sty.stuff == Stuff::Plastic { 3 } else { 0 })), border_radius: corners(0.7, 0.55), ..default() }, ScrollArea, theme::Thumbed(sty.line))).id();
+    let body = commands.spawn((Node { flex_direction: FlexDirection::Column, row_gap: Val::Rem(if sty.small { 0.5 } else { 0.95 }), min_height: px(0), flex_shrink: 1.0, overflow: Overflow::scroll_y(), padding: if sty.stuff == Stuff::Plastic { UiRect::all(Val::Rem(1.0)) } else { UiRect::axes(Val::Rem(0.5), Val::Rem(0.5)) }, border: UiRect::all(px(if sty.stuff == Stuff::Plastic { 3 } else { 0 })), border_radius: corners(0.7, 0.55), ..default() }, ScrollArea, theme::Thumbed(sty.line))).id();
     if sty.stuff == Stuff::Plastic {
         // The LCD sits in a recess: dark lip above, light lip below.
         commands.entity(body).insert((BackgroundColor(if sty.hc { Color::BLACK } else { hex(0x0E1814) }), BorderColor::all(sty.line), BorderGradient(vec![if sty.hc { fade(Color::WHITE, Color::WHITE) } else { fade(hex(0x5E5A50), hex(0xF1EDE1)) }])));
@@ -231,7 +240,7 @@ fn row(commands: &mut Commands, item: &PItem, icons: &GlyphIcons, focus: &mut In
                 let c = commands.spawn((Node { flex_direction: if inline { FlexDirection::Row } else { FlexDirection::Column }, align_items: AlignItems::Center, column_gap: Val::Rem(0.6), row_gap: Val::Rem(0.35), padding: if inline { UiRect::axes(Val::Rem(0.6), Val::Rem(0.3)) } else { UiRect::axes(Val::Rem(0.7), Val::Rem(0.55)) }, min_width: Val::Rem(if inline { 8.0 } else { 6.2 }), flex_grow: if long { 1.0 } else { 0.0 }, border: UiRect::all(px(if g.lit { 2 } else { 1 })), border_radius: corners(0.6, 0.45), ..default() },
                     BorderColor::all(if g.lit { sty.line } else { sty.line.with_alpha(0.5) }), BackgroundColor(if g.lit { sty.tile } else { Color::NONE }))).id();
                 let i = commands.spawn((theme::icon(icons.get(g.glyph), if inline { 1.8 } else { 3.0 }, if g.lit { sty.ink } else { quiet }), UiTransform::from_rotation(Rot2::degrees(g.rot)))).id();
-                let t = commands.spawn((theme::text(g.caption.clone(), if inline { 0.9 } else { 0.8 }, if g.lit { sty.ink } else { sty.soft }), if inline { TextLayout::default() } else { center }, Node { min_width: px(0), flex_shrink: 1.0, ..default() })).id();
+                let t = commands.spawn((theme::text(g.caption.clone(), if inline { 0.9 } else { 0.8 }, if g.lit { sty.ink } else { sty.soft }), if inline { TextLayout::default() } else { TextLayout::no_wrap() }, Node { min_width: if inline { px(0) } else { Val::Auto }, ..default() })).id();
                 commands.entity(c).add_children(&[i, t]);
                 commands.entity(r).add_child(c);
             }
@@ -240,10 +249,12 @@ fn row(commands: &mut Commands, item: &PItem, icons: &GlyphIcons, focus: &mut In
         PItem::Buttons(bs) => {
             let stack = bs.iter().any(|b| b.glyph.is_none() && b.label.len() > 16);
             let tiles = bs.iter().any(|b| b.glyph.is_some());
+            let gap = Val::Rem(if sty.small { 0.45 } else { 0.8 });
+            let tile_width = if sty.small && bs.len() > 4 { 4.7 } else { 6.4 };
             // Room for focus rings and key lips inside the scrolling body.
-            let r = commands.spawn(Node { flex_direction: if stack { FlexDirection::Column } else { FlexDirection::Row }, flex_wrap: if stack { FlexWrap::NoWrap } else { FlexWrap::Wrap }, padding: UiRect::axes(Val::Rem(0.4), Val::Rem(0.45)), column_gap: Val::Rem(0.8), row_gap: Val::Rem(0.8), ..wrap_row() }).id();
+            let r = commands.spawn(Node { flex_direction: if stack { FlexDirection::Column } else { FlexDirection::Row }, flex_wrap: if stack { FlexWrap::NoWrap } else { FlexWrap::Wrap }, padding: UiRect::axes(Val::Rem(0.4), Val::Rem(0.45)), column_gap: gap, row_gap: gap, ..wrap_row() }).id();
             for b in bs {
-                let node = Node { flex_direction: if stack { FlexDirection::Row } else { FlexDirection::Column }, row_gap: Val::Rem(0.25), justify_content: if stack { JustifyContent::FlexStart } else { JustifyContent::Center }, min_width: Val::Rem(if tiles { 6.4 } else { 4.0 }), min_height: Val::Rem(if tiles { 4.9 } else { 2.4 }), flex_shrink: if stack { 0.0 } else { 1.0 }, ..theme::btn_node() };
+                let node = Node { flex_direction: if stack { FlexDirection::Row } else { FlexDirection::Column }, row_gap: Val::Rem(0.25), justify_content: if stack { JustifyContent::FlexStart } else { JustifyContent::Center }, min_width: Val::Rem(if tiles { tile_width } else { 4.0 }), padding: if sty.small { UiRect::axes(Val::Rem(0.35), Val::Rem(0.35)) } else { theme::btn_node().padding }, min_height: Val::Rem(if tiles { 4.9 } else { 2.4 }), flex_shrink: if stack { 0.0 } else { 1.0 }, ..theme::btn_node() };
                 let e = commands.spawn((Btn { disabled: false, on: b.on }, Choice(b.id), BtnSkin::era(sty.era), node, BorderColor::DEFAULT)).id();
                 face(commands, e, b, icons, sty, num(b));
                 commands.entity(r).add_child(e);

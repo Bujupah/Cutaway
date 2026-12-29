@@ -1,11 +1,12 @@
 //! Plays the game through its real input path: moves the pointer, clicks props and panel buttons, types codes, presses Tab.
-//! `Cutaway --playtest [--seed N] [--chapter study|tower|obs] [--menu]`
+//! `Cutaway --playtest [--seed N] [--chapter study|tower|obs] [--menu] [--compact]`
 //! `--online host` opens a room on the game server and prints its code; `--online CODE` joins it. Each bot plays its own era (headless). Exits with an error if anything cannot be reached.
 use crate::{bridge::{camera::MainCam, input::Mouse, interact::{Hover, Overlaid}}, core::*, kit::PropTag, sim::*, ui::panel::Choice};
 use bevy::{app::ScheduleRunnerPlugin, camera::{NormalizedRenderTarget, RenderTarget, primitives::Aabb}, input::{ButtonState, keyboard::{Key, KeyboardInput}, mouse::MouseButtonInput}, picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput}, prelude::*, render::render_resource::TextureFormat, time::TimeUpdateStrategy, window::ExitCondition, winit::WinitPlugin};
 use std::time::Duration;
+use crate::{bridge::camera::CamRig, ui::hud::HudBtn};
 
-const SIZE: (u32, u32) = (1280, 800);
+const PHONE: (u32, u32) = (844, 390);
 fn arg(k: &str) -> Option<String> { let a: Vec<String> = std::env::args().collect(); a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned() }
 pub fn wanted() -> bool { std::env::args().any(|a| a == "--playtest") }
 fn online_run() -> bool { arg("--online").is_some() }
@@ -15,17 +16,18 @@ pub fn add(app: &mut App) {
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(33)))
         .add_systems(PostStartup, setup).add_systems(First, (front_door.run_if(in_state(AppState::Menu).or_else(in_state(AppState::Intro))), play.run_if(not(in_state(AppState::Menu).or_else(in_state(AppState::Intro)))), cursor).chain());
 }
-#[derive(Resource)] struct Screen(Handle<Image>, Entity);
+#[derive(Resource)] struct Screen(Handle<Image>, Entity, (u32, u32));
 #[derive(Default, Debug, Clone)] enum Step { #[default] Think, /// try candidate screen points until the prop is hovered
     Aim { id: PropId, pts: Vec<Vec2>, i: usize, hits: Vec<Vec2> }, Down { at: Vec2, ui: bool }, Up { at: Vec2, ui: bool }, Type(Vec<char>), Settle }
-#[derive(Default)] struct Bot { step: Step, wait: u32, stuck: u32, done: usize, before: Option<Game>, small: Vec<(Era, PropId, usize, usize)>, frame: u32 }
+#[derive(Default)] struct Bot { zoom_checks: usize, step: Step, wait: u32, stuck: u32, done: usize, before: Option<Game>, small: Vec<(Era, PropId, usize, usize)>, frame: u32 }
 
 fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, cam: Query<Entity, With<MainCam>>, mut start: MessageWriter<StartGame>) {
-    let img = images.add(Image::new_target_texture(SIZE.0, SIZE.1, TextureFormat::Rgba8UnormSrgb, None));
+    let size = if std::env::args().any(|a| a == "--compact") { PHONE } else { (1280, 800) };
+    let img = images.add(Image::new_target_texture(size.0, size.1, TextureFormat::Rgba8UnormSrgb, None));
     for c in &cam { commands.entity(c).insert(RenderTarget::Image(img.clone().into())); }
     // Typed keys are only dispatched to text fields when a primary window exists; never shown, as there is no winit.
-    let w = commands.spawn((bevy::window::PrimaryWindow, Window { resolution: SIZE.into(), ..default() })).id();
-    commands.insert_resource(Screen(img, w));
+    let w = commands.spawn((bevy::window::PrimaryWindow, Window { resolution: size.into(), ..default() })).id();
+    commands.insert_resource(Screen(img, w, size));
     let mut g = Game::new(arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(7));
     g.chapter = match arg("--chapter").as_deref() { Some("tower") => Chapter::Clocktower, Some("obs") => Chapter::Observatory, _ => Chapter::Study };
     if std::env::args().any(|a| a == "--menu") || arg("--online").is_some() { return; }
@@ -33,7 +35,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, cam: Query<E
 }
 
 fn play(mut b: Local<Bot>, screen: Option<Res<Screen>>, s: Res<Session>, ov: Res<Overlay>, h: Res<Hover>, mut mouse: ResMut<Mouse>, cam: Query<(&Camera, &GlobalTransform), With<MainCam>>,
-    tags: Query<(Entity, &PropTag)>, kids: Query<&Children>, parts: Query<(&Aabb, &GlobalTransform, &InheritedVisibility), Without<Overlaid>>, choices: Query<(&Choice, &UiGlobalTransform, &ComputedNode)>, (fields, focus, clock): (Query<(Entity, &bevy::text::EditableText)>, Res<bevy::input_focus::InputFocus>, Res<Time<Real>>),
+    (tags, hud, rig): (Query<(Entity, &PropTag)>, Query<(&HudBtn, &UiGlobalTransform, &ComputedNode)>, Res<CamRig>), kids: Query<&Children>, parts: Query<(&Aabb, &GlobalTransform, &InheritedVisibility), Without<Overlaid>>, choices: Query<(&Choice, &UiGlobalTransform, &ComputedNode)>, (fields, focus, clock): (Query<(Entity, &bevy::text::EditableText)>, Res<bevy::input_focus::InputFocus>, Res<Time<Real>>),
     mut keys: MessageWriter<KeyboardInput>, mut btn: MessageWriter<MouseButtonInput>, mut ptr: MessageWriter<PointerInput>, mut exit: MessageWriter<AppExit>) {
     let (Some(screen), Ok((cam, gt))) = (screen, cam.single()) else { return };
     b.frame += 1;
@@ -46,6 +48,24 @@ fn play(mut b: Local<Bot>, screen: Option<Res<Screen>>, s: Res<Session>, ov: Res
     if let (Some(c), Some(o)) = (arg("--chapter"), &b.before) { let _ = c; if o.chapter != s.game.chapter { report(&b, &s); exit.write(AppExit::Success); return; } }
     match std::mem::take(&mut b.step) {
         Step::Think => {
+            // The offscreen image is 1:1. UI transforms already include UiScale.
+            let point = |id| hud.iter().find(|(button, _, _)| **button == id)
+                .map(|(_, transform, node)| (transform.translation, node.size()));
+            if screen.2 == PHONE && b.before.is_none() {
+                use HudBtn::*;
+                let moves = [ZoomIn, ZoomOut, ZoomOut, Reset];
+                let expected = [1.0, 1.1, 1.0, 1.0/1.1, 1.0][b.zoom_checks];
+                let zoom = CamRig::default().height / rig.height;
+                if (zoom - expected).abs() > 0.02 { return fail(&b, format!("expected {expected}x, got {zoom}x")); }
+                if let Some(id) = moves.get(b.zoom_checks) {
+                    let Some((at, size)) = point(*id) else { return fail(&b, format!("missing {id:?}")); };
+                    if size.min_element() < 43.0 { return fail(&b, format!("small {id:?} at {size:?}")); }
+                    b.zoom_checks += 1;
+                    b.step = Step::Down { at, ui: true };
+                    return;
+                }
+                println!("Compact HUD zoom and reset passed");
+            }
             // Did the previous action do something?
             b.stuck += 1;
             if b.stuck > if s.mode == Mode::Solo { 120 } else { 1500 } { return fail(&b, format!("no progress; next is {era:?} {action:?}, overlay {:?}", *ov)); }
@@ -53,10 +73,19 @@ fn play(mut b: Local<Bot>, screen: Option<Res<Screen>>, s: Res<Session>, ov: Res
             let id = match &action { Action::Click(i) | Action::Alt(i) | Action::Button(i, _) | Action::Text(i, _) => *i, _ => return fail(&b, format!("solver wants {action:?}")) };
             if ov.open() && (s.mode == Mode::Solo || s.era == era) && (*ov != Overlay::Panel(id) || matches!(action, Action::Click(_)) || s.era != era) { key(KeyCode::Escape, Key::Escape, None); b.wait = 8; return; }
             if s.mode != Mode::Solo && s.era != era { b.wait = 2; return; }
-            if s.era != era { key(KeyCode::Tab, Key::Tab, None); b.wait = 24; return; }
+            if s.era != era {
+                if screen.2 == PHONE {
+                    let Some((at, _)) = point(HudBtn::Swap) else { return fail(&b, "missing swap".into()) };
+                    b.step = Step::Down { at, ui: true };
+                } else {
+                    key(KeyCode::Tab, Key::Tab, None);
+                    b.wait = 24;
+                }
+                return;
+            }
             if ov.open() {
                 match &action {
-                    Action::Button(_, n) => { let Some((_, t, node)) = choices.iter().find(|c| c.0.0 == *n) else { b.wait = 2; return }; let at = t.translation * node.inverse_scale_factor(); b.step = Step::Down { at, ui: true }; }
+                    Action::Button(_, n) => { let Some((_, t, _)) = choices.iter().find(|c| c.0.0 == *n) else { b.wait = 2; return }; let at = t.translation; b.step = Step::Down { at, ui: true }; }
                     Action::Text(_, t) => b.step = Step::Type(t.chars().collect()),
                     _ => {}
                 }
@@ -73,7 +102,7 @@ fn play(mut b: Local<Bot>, screen: Option<Res<Screen>>, s: Res<Session>, ov: Res
                     if lo.x > hi.x { continue; }
                     for (x, y) in [(0.5, 0.5), (0.3, 0.3), (0.7, 0.3), (0.3, 0.7), (0.7, 0.7)] { pts.push(lo + (hi - lo) * vec2(x, y)); }
                 } }
-            pts.retain(|p| p.x > 0.0 && p.y > 0.0 && p.x < SIZE.0 as f32 && p.y < SIZE.1 as f32);
+            pts.retain(|p| p.x > 0.0 && p.y > 0.0 && p.x < screen.2.0 as f32 && p.y < screen.2.1 as f32);
             if pts.is_empty() { return fail(&b, format!("{era:?} must use {id:?}, but it is not visible in the room")); }
             let step = (pts.len() / 40).max(1); let pts: Vec<_> = pts.into_iter().step_by(step).collect();
             mouse.pos = Some(pts[0]); ptr.write(PointerInput::new(PointerId::Mouse, loc(pts[0]), PointerAction::Move { delta: Vec2::ONE }));
@@ -98,7 +127,7 @@ fn play(mut b: Local<Bot>, screen: Option<Res<Screen>>, s: Res<Session>, ov: Res
         Step::Up { at, ui } => {
             ptr.write(PointerInput::new(PointerId::Mouse, loc(at), PointerAction::Release(PointerButton::Primary)));
             if !ui { btn.write(MouseButtonInput { button: MouseButton::Left, state: ButtonState::Released, window: screen.1 }); }
-            b.step = Step::Settle; b.wait = 3;
+            b.step = Step::Settle; b.wait = if b.before.is_none() || s.era != era { 24 } else { 3 };
         }
         Step::Type(mut t) => {
             if t.is_empty() { println!("    typed, field now {:?}, focus {:?}", fields.iter().map(|f| (f.0, f.1.value().to_string())).collect::<Vec<_>>(), focus.get()); key(KeyCode::Enter, Key::Enter, None); b.step = Step::Settle; b.wait = 4; return; }
@@ -128,14 +157,14 @@ fn front_door(mut n: Local<(u32, usize)>, (mut hold, mut told, mut typed): (Loca
     let Some(want) = route.get(n.1) else { return };
     // Type the code the way a player would: click into the field first.
     if let (Some(code), "Join") = (&online, *want) && !*typed {
-        let Some((e, t, node)) = fields.iter().next() else { return };
-        if focus.get() != Some(e) { let at = t.translation * node.inverse_scale_factor(); mouse.pos = Some(at); *hold = Some(at); send(at, PointerAction::Move { delta: Vec2::ONE }); send(at, PointerAction::Press(PointerButton::Primary)); return; }
+        let Some((e, t, _)) = fields.iter().next() else { return };
+        if focus.get() != Some(e) { let at = t.translation; mouse.pos = Some(at); *hold = Some(at); send(at, PointerAction::Move { delta: Vec2::ONE }); send(at, PointerAction::Press(PointerButton::Primary)); return; }
         for c in code.chars() { for state in [ButtonState::Pressed, ButtonState::Released] { keys.write(KeyboardInput { key_code: KeyCode::KeyX, logical_key: Key::Character(c.to_string().into()), state, text: Some(c.to_string().into()), repeat: false, window: screen.1 }); } }
         *typed = true;
         return;
     }
-    let Some((_, t, node)) = btns.iter().find(|b| kids.iter_descendants(b.0).any(|k| texts.get(k).is_ok_and(|t| t.0 == *want))) else { return };
-    let at = t.translation * node.inverse_scale_factor();
+    let Some((_, t, _)) = btns.iter().find(|b| kids.iter_descendants(b.0).any(|k| texts.get(k).is_ok_and(|t| t.0 == *want))) else { return };
+    let at = t.translation;
     println!("  menu: clicking {want:?}");
     mouse.pos = Some(at); n.1 += 1; *hold = Some(at);
     send(at, PointerAction::Move { delta: Vec2::ONE }); send(at, PointerAction::Press(PointerButton::Primary));

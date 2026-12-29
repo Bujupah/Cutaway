@@ -506,7 +506,7 @@ fn telegraph(k: &mut Kit) {
     k.on(t, |k| {
         k.cube(vec3(2.85, 0.12, 1.75), vec3(0.0, 0.74, 0.0), Mat::new(0x8A5A34).satin());
         for x in [-1.15, 1.15] { k.cube(vec3(0.42, 0.7, 1.5), vec3(x, 0.35, 0.0), Mat::new(0x4C5570).satin()); }
-        let live = |g: &Game| g.tower.hymn_ok() && !g.tower.elevator_open;
+        let live = |g: &Game| g.active(Era::Archivist, PropId::TelegraphDot);
         for (i, id) in [PropId::TelegraphDot, PropId::TelegraphDash, PropId::TelegraphClear].into_iter().enumerate() {
             let g = k.group(vec3(-0.92 + i as f32 * 0.92, 0.8, 0.3));
             k.prop(g, id);

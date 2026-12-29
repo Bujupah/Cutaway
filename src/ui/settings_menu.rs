@@ -267,11 +267,11 @@ fn grab(e: Entity, x: f32, drag: &mut Dragging, s: &mut ResMut<Settings>, q: &Qu
     if *sl != Slide::TextSize && sl.get(s) != v { sl.set(s, v); }
     true
 }
-fn slide_press(ev: On<PointerPress>, mut drag: ResMut<Dragging>, mut s: ResMut<Settings>, mut focus: ResMut<Focus>, q: Query<(&Slide, &Btn, &Children, &ComputedNode)>, tracks: Query<(&ComputedNode, &UiGlobalTransform), With<Track>>) {
-    if ev.button == PointerButton::Primary && grab(ev.entity, ev.pointer.position.x, &mut drag, &mut s, &q, &tracks) { focus.0 = Some(ev.entity); }
+fn slide_press(ev: On<PointerPress>, scale: Res<UiScale>, mut drag: ResMut<Dragging>, mut s: ResMut<Settings>, mut focus: ResMut<Focus>, q: Query<(&Slide, &Btn, &Children, &ComputedNode)>, tracks: Query<(&ComputedNode, &UiGlobalTransform), With<Track>>) {
+    if ev.button == PointerButton::Primary && grab(ev.entity, ev.pointer.position.x / scale.0, &mut drag, &mut s, &q, &tracks) { focus.0 = Some(ev.entity); }
 }
-fn slide_drag(mut ev: On<PointerDrag>, mut drag: ResMut<Dragging>, mut s: ResMut<Settings>, q: Query<(&Slide, &Btn, &Children, &ComputedNode)>, tracks: Query<(&ComputedNode, &UiGlobalTransform), With<Track>>) {
-    if ev.button == PointerButton::Primary && grab(ev.entity, ev.pointer.position.x, &mut drag, &mut s, &q, &tracks) { ev.propagate(false); }
+fn slide_drag(mut ev: On<PointerDrag>, scale: Res<UiScale>, mut drag: ResMut<Dragging>, mut s: ResMut<Settings>, q: Query<(&Slide, &Btn, &Children, &ComputedNode)>, tracks: Query<(&ComputedNode, &UiGlobalTransform), With<Track>>) {
+    if ev.button == PointerButton::Primary && grab(ev.entity, ev.pointer.position.x / scale.0, &mut drag, &mut s, &q, &tracks) { ev.propagate(false); }
 }
 fn commit(e: Entity, drag: &mut Dragging, s: &mut ResMut<Settings>, commands: &mut Commands) {
     if let Some((d, sl, v)) = drag.0 && d == e { drag.0 = None; if sl.get(s) != v { sl.set(s, v); } commands.queue(SaveSettingsDeferred::default()); }

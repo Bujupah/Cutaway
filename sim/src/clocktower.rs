@@ -6,6 +6,8 @@ pub const BOARD_N: u8 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clocktower {
+    #[serde(default)]
+    pub(crate) seal: Seal,
     // E2.1. White moves are listed on B's chalkboard, legible once A has wiped the window (3 wipes).
     // Turn order per round: B plays white move k, then A plays its mirror image (row -> 4 - row, same col) with the same piece kind.
     pub wipes: u8,
@@ -137,7 +139,7 @@ impl Clocktower {
         };
 
         Self {
-            wipes: 0, chess_moves, black: white.map(|(g, s)| (g, mirror(s))), white, selected: [None; 2], chess_step: 0, chess_done: false,
+            seal: Seal::Idle, wipes: 0, chess_moves, black: white.map(|(g, s)| (g, mirror(s))), white, selected: [None; 2], chess_step: 0, chess_done: false,
             valves: [false; 3], routing, cylinder_glyph: std::array::from_fn(|i| makers[i]), crest: r.pick(&crests),
             recipes: std::array::from_fn(|i| recipes[i]), reagent_glyph, poured: vec![], cog_free: false,
             scope_on: false, jaw_open: false, beats, beat: 0, beat_b: false, automaton_done: false,
@@ -172,6 +174,13 @@ impl Clocktower {
         use Era::*;
         use PropId::*;
         if self.done { return false; }
+        if let Action::Button(Blueprint, id) = a {
+            if self.seal.press(*id, c) {
+                self.elevator_open = true;
+                c.say("The lift is open. Kindly pull both levers, one per era.");
+            }
+            return false;
+        }
         let p = match a {
             Action::Click(p) => *p,
             Action::Alt(p @ Valve(_)) => *p, // two positions: backwards is also forwards
@@ -426,6 +435,7 @@ impl Clocktower {
         }
     }
     fn key(&mut self, long: bool, c: &mut Ctx) {
+        if self.seal.active() { c.toast("Message received. Balance the lift on the shared blueprint."); return; }
         if self.elevator_open { c.toast("Message received. The lift has already replied."); return; }
         if !self.hymn_ok() { c.sfx_me(Sfx::Switch); c.toast("The line is dead until the seismograph has a full hymn."); return; }
         self.keyed.push(long);
@@ -437,12 +447,12 @@ impl Clocktower {
             c.toast("The telegraph asks you to repeat that, correctly.");
             return;
         }
-        self.elevator_open = true;
         c.solved("E2.4");
-        c.say("The lift is open. Kindly pull both levers, one per era.");
+        self.seal.reveal(c);
+        c.say("The lift requests a counterweight. Check the shared blueprint.");
     }
     fn clear_keys(&mut self, c: &mut Ctx) {
-        if self.elevator_open || self.keyed.is_empty() { c.toast("Nothing to clear. A tidy desk."); return; }
+        if self.seal.active() || self.elevator_open || self.keyed.is_empty() { c.toast("Nothing to clear. A tidy desk."); return; }
         self.keyed.clear();
         c.sfx_me(Sfx::Switch);
         c.toast("Message withdrawn. Start again from the first.");
@@ -591,6 +601,7 @@ impl Clocktower {
     pub fn active(&self, era: Era, id: PropId) -> bool {
         use Era::*;
         use PropId::*;
+        if self.seal.active() { return id == Blueprint; }
         let dentistry = self.scope_on && self.jaw_open && !self.automaton_done;
         match (era, id) {
             (_, Board(sq)) => !self.chess_done && self.wipes >= 3 && self.to_move() == era && self.piece_at(era, sq).is_some(),
@@ -617,6 +628,7 @@ impl Clocktower {
     }
 
     pub fn objective(&self, era: Era) -> String {
+        if self.seal.active() { return self.seal.objective(era); }
         if self.elevator_open {
             return if self.levers[era.idx()].is_none() { "The lift is open. Pull your lever; it will stay down.".into() } else { "Your lever is down. Wait for your colleague to pull theirs.".into() };
         }
@@ -666,6 +678,7 @@ impl Clocktower {
     }
     /// The next correct action from any reachable state.
     pub fn solve(&self, _inv: &[Vec<Item>; 2]) -> Option<(Era, Action)> {
+        if let Some(step) = self.seal.solve() { return Some(step); }
         use Era::*;
         use PropId::*;
         if self.done { return None; }
@@ -702,14 +715,21 @@ mod tests {
         fx
     }
     fn click(g: &mut Game, era: Era, p: PropId) -> Vec<Effect> { act(g, era, Action::Click(p)) }
-    /// A correct step must be possible with a plain click (no panel in the way) on a highlighted prop.
+    /// Correct steps must be reachable on a highlighted prop, including panel choices.
     fn step(g: &mut Game, (era, a): (Era, Action)) -> Vec<Effect> {
-        let Action::Click(p) = a else { panic!("{a:?}") };
-        assert!(g.panel(era, p).is_none(), "{p:?} opens a panel instead");
+        let p = match a {
+            Action::Click(p) => { assert!(g.panel(era, p).is_none(), "{p:?} opens a panel instead"); p }
+            Action::Button(Blueprint, id) => {
+                assert!(g.panel(era, Blueprint).unwrap().items.iter().any(|row|
+                    matches!(row, PItem::Buttons(bs) if bs.iter().any(|b| b.id == id))));
+                Blueprint
+            }
+            _ => panic!("{a:?}"),
+        };
         assert!(g.active(era, p) || matches!(p, Board(_)), "{p:?} not active");
         assert!(!g.label(era, p).is_empty());
         for e in [Curator, Archivist] { assert!((1..=2).contains(&g.objective(e).lines().filter(|l| !l.is_empty()).count())); }
-        click(g, era, p)
+        act(g, era, a)
     }
     fn finish(g: &mut Game, limit: usize) -> Vec<Effect> {
         let mut all = vec![];
@@ -733,7 +753,7 @@ mod tests {
             let mut g = game(seed);
             let fx = finish(&mut g, 80);
             let solved: Vec<_> = fx.iter().filter_map(|e| if let Effect::Solved(s) = e { Some(s.as_str()) } else { None }).collect();
-            assert_eq!(solved, ["E2.1", "E2.2", "E2.3", "E2.4"]);
+            assert_eq!(solved, ["E2.1", "E2.2", "E2.3", "E2.4", "E2.5"]);
             assert!(fx.contains(&Effect::Sent { item: Item::TuningFork }) && fx.contains(&Effect::ChapterDone(Chapter::Clocktower)));
             assert_eq!(g.chapter, Chapter::Observatory);
         }

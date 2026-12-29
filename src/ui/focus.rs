@@ -29,7 +29,11 @@ pub fn plugin(app: &mut App) {
     app.add_message::<Pressed>().init_resource::<Focus>().init_resource::<FocusVisible>().init_resource::<Typing>().add_observer(click).add_observer(hide_ring)
         .add_systems(Update, ((typing, navigate).chain().before(Flow::Input), (scrollable, ring).after(Flow::React)));
 }
-fn click(ev: On<PointerClick>, q: Query<&Btn>, mut focus: ResMut<Focus>, mut out: MessageWriter<Pressed>) {
+fn click(ev: On<PointerClick>, touches: Res<Touches>, q: Query<&Btn>, mut focus: ResMut<Focus>, mut out: MessageWriter<Pressed>) {
+    // Releasing a scroll over the button where it began isn't a tap.
+    if let bevy::picking::pointer::PointerId::Touch(id) = ev.pointer.id
+        && let Some(t) = touches.get_released(id)
+        && t.distance().length() > 7.0 { return; }
     if ev.button == PointerButton::Primary && let Ok(b) = q.get(ev.entity) && !b.disabled { focus.0 = Some(ev.entity); out.write(Pressed(ev.entity)); }
 }
 fn hide_ring(_: On<PointerPress>, mut v: ResMut<FocusVisible>) { v.0 = false; }

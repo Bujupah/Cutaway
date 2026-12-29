@@ -57,6 +57,15 @@ def bundle(sim, app):
                 CFBundleSupportedPlatforms=[platform], MinimumOSVersion=MIN_IOS,
                 LSRequiresIPhoneOS=True, UIDeviceFamily=[1, 2], UIRequiresFullScreen=True,
                 UIRequiredDeviceCapabilities=["arm64", "metal"],
+                UIApplicationSceneManifest={
+                    "UIApplicationSupportsMultipleScenes": False,
+                    "UISceneConfigurations": {
+                        "UIWindowSceneSessionRoleApplication": [{
+                            "UISceneConfigurationName": "Cutaway",
+                            "UISceneDelegateClassName": "CutawaySceneDelegate",
+                        }],
+                    },
+                },
                 UISupportedInterfaceOrientations=["UIInterfaceOrientationLandscapeLeft",
                                                   "UIInterfaceOrientationLandscapeRight"],
                 UIStatusBarHidden=True, UILaunchScreen={},

@@ -14,6 +14,30 @@ impl Default for CamRig { fn default() -> Self { Self { target: vec3(0.0, 1.2, 0
 /// Where player input wants the rig to be; the rig eases towards it. `seen` detects writes from outside, which win.
 #[derive(Resource)] pub struct Goal { yaw: f32, pitch: f32, height: f32, pan: Vec3, cur_pan: Vec3, seen: (f32, f32, f32), orbiting: bool }
 impl Default for Goal { fn default() -> Self { let r = CamRig::default(); Self { yaw: r.yaw, pitch: r.pitch, height: r.height, pan: Vec3::ZERO, cur_pan: Vec3::ZERO, seen: (r.yaw, r.pitch, r.height), orbiting: false } } }
+/// HUD zoom is centred, in reversible 10% steps. Wheel and pinch still follow the pointer.
+#[derive(Message, Clone, Copy)]
+pub enum View { In, Out, Reset }
+const STEP: f32 = 1.1;
+impl Goal {
+    fn zoom(&mut self, factor: f32) {
+        self.height = (self.height * factor).clamp(ZOOM.0.min(self.height), ZOOM.1.max(self.height));
+    }
+
+    fn view(&mut self, action: View) {
+        match action {
+            View::In => self.zoom(1.0 / STEP),
+            View::Out => self.zoom(STEP),
+            View::Reset => {
+                let d = CamRig::default();
+                self.yaw += wrap(d.yaw - self.yaw);
+                self.pitch = d.pitch;
+                self.height = d.height;
+                self.pan = Vec3::ZERO;
+                self.orbiting = false;
+            }
+        }
+    }
+}
 const ZOOM: (f32, f32) = (5.0, 20.0);
 const PITCH: (f32, f32) = (0.2, 1.3);
 
@@ -26,7 +50,7 @@ const WIPE: f32 = 0.5;
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)] pub struct Ready;
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<CamRig>().init_resource::<Goal>().init_resource::<Wipe>().add_systems(Startup, setup)
+    app.add_message::<View>().init_resource::<CamRig>().init_resource::<Goal>().init_resource::<Wipe>().add_systems(Startup, setup)
         .add_systems(Update, (swap, control).chain().after(pointer).in_set(Flow::Input))
         .add_systems(Update, (drive, cutaway).chain().in_set(Flow::React));
 }
@@ -61,8 +85,8 @@ fn swap(time: Res<Time>, settings: Res<Settings>, state: Res<State<AppState>>, m
 }
 
 /// Player camera input -> `Goal`.
-fn control(time: Res<Time>, settings: Res<Settings>, state: Res<State<AppState>>, ov: Res<Overlay>, rig: Res<CamRig>, keys: Res<ButtonInput<KeyCode>>, mut c: ResMut<Controls>, analog: Res<Analog>, mouse: Res<Mouse>, hover: Res<super::interact::Hover>, mut wheel: MessageReader<MouseWheel>, mut pinch: MessageReader<PinchGesture>, cam: Query<&Camera, With<MainCam>>, mut g: ResMut<Goal>) {
-    if *state.get() != AppState::Playing || ov.open() || rig.cinematic { wheel.clear(); pinch.clear(); g.orbiting = false; return; }
+fn control(time: Res<Time>, settings: Res<Settings>, state: Res<State<AppState>>, ov: Res<Overlay>, rig: Res<CamRig>, keys: Res<ButtonInput<KeyCode>>, mut c: ResMut<Controls>, analog: Res<Analog>, mouse: Res<Mouse>, hover: Res<super::interact::Hover>, mut wheel: MessageReader<MouseWheel>, mut pinch: MessageReader<PinchGesture>, cam: Query<&Camera, With<MainCam>>, mut g: ResMut<Goal>, mut actions: MessageReader<View>) {
+    if *state.get() != AppState::Playing || ov.open() || rig.cinematic { wheel.clear(); pinch.clear(); actions.clear(); g.orbiting = false; return; }
     let dt = time.delta_secs();
     let view = cam.single().ok().and_then(|c| c.logical_viewport_size()).unwrap_or(vec2(1280.0, 800.0));
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -91,12 +115,13 @@ fn control(time: Res<Time>, settings: Res<Settings>, state: Res<State<AppState>>
     if pan != Vec2::ZERO { let k = g.height / view.y; g.pan += right * -pan.x * k + Vec3::Y * pan.y * k * rise; }
     if zoom != 0.0 {
         let old = g.height;
-        g.height = (old * zoom.clamp(-0.6, 0.6).exp()).clamp(ZOOM.0.min(old), ZOOM.1.max(old));
+        g.zoom(zoom.clamp(-0.6, 0.6).exp());
         // Keep the point under the cursor where it is. Pan and height ease with the same factor, so it holds throughout.
         if let Some(p) = mouse.pos.filter(|_| mouse.world) { let o = (p - view / 2.0) * (old - g.height) / view.y; g.pan += right * o.x - Vec3::Y * o.y * rise; }
     }
     g.pan = clamp_pan(g.pan);
-    if c.just(Act::ResetView) { let d = CamRig::default(); let y = g.yaw; *g = Goal { yaw: y + wrap(d.yaw - y), pitch: d.pitch, height: d.height, pan: Vec3::ZERO, cur_pan: g.cur_pan, seen: g.seen, orbiting: false }; }
+    for &action in actions.read() { g.view(action); }
+    if c.just(Act::ResetView) { g.view(View::Reset); }
 }
 fn clamp_pan(p: Vec3) -> Vec3 { let h = vec2(p.x, p.z).clamp_length_max(6.0); vec3(h.x, p.y.clamp(-3.5, 4.5), h.y) }
 /// Shortest signed angle.
@@ -132,5 +157,22 @@ fn cutaway(time: Res<Time>, rig: Res<CamRig>, mut slabs: Query<(&WallSlab, &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn zoom_steps_and_reset() {
+        let mut g = Goal { pan: Vec3::X, yaw: 1.9, ..default() };
+        let height = g.height;
+        g.view(View::In);
+        assert!((height / g.height - 1.1).abs() < 0.001);
+        g.view(View::Out);
+        assert!((g.height - height).abs() < 0.001);
+        assert_eq!(g.pan, Vec3::X);
+        for _ in 0..40 { g.view(View::Out); }
+        assert_eq!(g.height, ZOOM.1);
+        for _ in 0..40 { g.view(View::In); }
+        assert_eq!(g.height, ZOOM.0);
+        g.view(View::Reset);
+        assert_eq!((g.pan, g.height), (Vec3::ZERO, height));
+        assert!((g.yaw - FRAC_PI_4).abs() < 0.001);
+    }
     #[test] fn wraps_and_clamps() { assert!((wrap(TAU + 0.5) - 0.5).abs() < 1e-5 && (wrap(-PI - 0.5) - (PI - 0.5)).abs() < 1e-5); assert!(clamp_pan(Vec3::splat(99.0)).length() < 8.0); }
 }

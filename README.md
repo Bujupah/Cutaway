@@ -16,7 +16,9 @@ The first build takes a while (Bevy is large). `cargo run` also works and builds
   address instead (UDP port 5924).
 - **Join online game**: type the code or the address.
 
-Three chapters: the Study, the Clocktower and the Observatory. Every new game has different codes and answers.
+The Study, the Clocktower and the Observatory contain 14 enigmas. Each new game changes the codes and answers.
+Once per chapter, new ink appears on the shared blueprint. Compare the two eras' clues to arrange a parade,
+balance the lift or line up the observatory shutters. The chalk squares still work for passing notes.
 Solo and hosted games are saved, and the main menu offers to continue.
 
 ## Controls
@@ -33,6 +35,9 @@ Solo and hosted games are saved, and the main menu offers to continue.
 | Journal / chat / pause | J / T / P | Y / - / Start |
 | Skip a cutscene | Space | A |
 
+Use **+** and **−** in the lower right to zoom in small steps. Select the percentage to reset zoom, pan
+and rotation. The eye toggles prop markers. Select an inventory item to read its description.
+
 Keys can be changed under Settings, Controls. Text size, contrast, captions, reduced motion and relaxed timing are there too.
 
 ## Development
@@ -42,6 +47,7 @@ Keys can be changed under Settings, Controls. Text size, contrast, captions, red
 - `cargo test --workspace` runs everything, including complete campaigns over a simulated bad network.
 - `cargo run -- --playtest [--seed N] [--chapter study|tower|obs] [--menu]` plays the game by itself with real clicks and
   key presses, and fails if something needed cannot be reached.
+  Add `--compact` to check the zoom controls and use the on-screen era swap at 844 x 390.
   `--online host` and `--online CODE` do the same for two copies playing together.
 - `cargo run -- --shot out.png [--chapter ...] [--era a|b] [--steps N]` saves a screenshot without opening a window.
 - `tools/blender/*.py` regenerate the models in `assets/models`. `credits.txt` lists where everything comes from.
@@ -85,6 +91,11 @@ app. The device IPA is unsigned. To sign for development, open
 and select the intended device. The project signs the prepared app under
 `target/ios-pack/`. Rerun the Python script after changing the game or its assets.
 
+For an iOS 27 launch check, use a device or simulator running iOS 27 or later.
+An older simulator can reach the menu even if the scene configuration is missing.
+The manifest in `packaging/ios.py` names the delegate in `src/bridge/scene.m`,
+which connects the primary Bevy window to the iOS scene.
+
 Play in landscape. Tap a prop to use it, hold for half a second and release for its
 second action, drag to orbit, or use two fingers to pan and pinch to zoom. Tap the
-hourglass to swap eras in solo play.
+hourglass at the lower left to swap eras in solo play. Swipe vertically to scroll a panel.

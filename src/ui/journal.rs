@@ -43,7 +43,8 @@ fn open(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>>, i
             p.spawn((Title, theme::text("", 1.3, PAPER)));
             p.spawn(Node { column_gap: Val::Rem(0.4), row_gap: Val::Rem(0.4), flex_wrap: FlexWrap::Wrap, ..default() }).with_children(|p| {
                 for (t, g, l) in TABS { let e = p.spawn((Do::Tab(t), theme::icon_button(icons.get(g), l))).id(); first.get_or_insert(e); }
-                p.spawn((Do::Close, theme::icon_button(icons.get(Glyph::Cross), "Close"))).with_child(keycap(key_name(key_for(Act::Back, &set.bindings))));
+                let mut close = p.spawn((Do::Close, theme::icon_button(icons.get(Glyph::Cross), "Close")));
+                if !cfg!(target_os = "ios") { close.with_child(keycap(key_name(key_for(Act::Back, &set.bindings)))); }
             });
         });
         // A definite height keeps the book still while its pages change.
@@ -152,6 +153,8 @@ fn hints(g: &Game, me: Era) -> [String; 3] {
     let mine = era == me;
     let who = if mine { "The next move is yours, here in" } else { "The next move belongs to your colleague in" };
     let exact = match &action {
+        Action::Click(_) if cfg!(target_os = "ios") => format!("Tap the {name}."),
+        Action::Alt(_) if cfg!(target_os = "ios") => format!("Hold the {name}, then release."),
         Action::Click(_) => format!("Click it: {name}."),
         Action::Alt(_) => format!("Right-click it: {name}."),
         Action::Text(_, t) => format!("Enter {t} there."),
