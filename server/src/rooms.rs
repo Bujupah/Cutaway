@@ -2,6 +2,7 @@
 //! The server is authoritative: it stamps every action with the room's clock, applies it, and tells both players.
 use axum::extract::ws::Utf8Bytes;
 use cutaway_sim::{Action, Chapter, Era, Game, Stamped, wire::*};
+use serde::Serialize;
 use std::{collections::HashMap, panic::{AssertUnwindSafe, catch_unwind}, time::{Duration, Instant}};
 use tokio::sync::mpsc;
 
@@ -152,4 +153,131 @@ impl Rooms {
         let keep = self.keep_empty;
         self.map.retain(|_, r| r.occupied() || r.empty.elapsed() < keep);
     }
+
+    /// Public picture of the server. Join codes and room keys stay out: they would let a stranger sit down.
+    pub fn live(&self, online: usize, uptime: Duration, max_rooms: usize, max_players: usize) -> Live {
+        let mut rooms: Vec<LiveRoom> = self.map.values().map(Room::live).collect();
+        rooms.sort_by(|a, b| status_rank(a.status).cmp(&status_rank(b.status)).then(b.clock_ms.cmp(&a.clock_ms)).then(a.id.cmp(&b.id)));
+        let mut players = Vec::new();
+        for room in &rooms {
+            for seat in &room.seats {
+                if seat.present { players.push(LivePlayer { room: room.id.clone(), era: seat.era, year: seat.year, role: seat.role, owner: seat.owner, status: room.status }); }
+            }
+        }
+        let seated = players.len();
+        let mut chapters = [0; 4];
+        let (mut playing, mut lobby, mut waiting, mut finished, mut honks, mut longest) = (0, 0, 0, 0, 0u32, 0u64);
+        for r in &rooms {
+            match r.status {
+                "playing" => playing += 1,
+                "lobby" => lobby += 1,
+                "finished" => finished += 1,
+                _ => waiting += 1,
+            }
+            chapters[r.progress.min(3)] += 1;
+            honks = honks.saturating_add(r.honks);
+            longest = longest.max(r.clock_ms);
+        }
+        Live {
+            uptime_secs: uptime.as_secs(),
+            online,
+            seated,
+            connecting: online.saturating_sub(seated),
+            rooms_open: rooms.len(),
+            playing, lobby, waiting, finished,
+            max_rooms, max_players,
+            chapters: LiveChapters { study: chapters[0], clocktower: chapters[1], observatory: chapters[2], victory: chapters[3] },
+            honks, longest_ms: longest,
+            rooms, players,
+        }
+    }
 }
+
+fn status_rank(s: &str) -> u8 { match s { "playing" => 0, "lobby" => 1, "finished" => 2, _ => 3 } }
+fn chapter_name(c: Chapter) -> &'static str { match c { Chapter::Study => "The Study", Chapter::Clocktower => "The Clocktower", Chapter::Observatory => "The Observatory", Chapter::Victory => "Finished" } }
+
+impl Room {
+    fn clock_ms(&self) -> u64 {
+        let mut ms = self.ms;
+        if self.began && self.occupied() { ms += self.seen.elapsed().as_secs_f64() * 1000.0; }
+        ms as u64
+    }
+    fn status(&self) -> &'static str {
+        if !self.occupied() { "waiting" }
+        else if !self.began { "lobby" }
+        else if self.game.chapter == Chapter::Victory { "finished" }
+        else { "playing" }
+    }
+    fn live(&self) -> LiveRoom {
+        let g = &self.game;
+        LiveRoom {
+            id: self.key.chars().take(4).collect::<String>().to_uppercase(),
+            status: self.status(),
+            chapter: chapter_name(g.chapter),
+            progress: g.progress(),
+            clock_ms: self.clock_ms(),
+            began: self.began,
+            relaxed: g.relaxed,
+            honks: g.goose_honks,
+            notes: g.journal[0].len() + g.journal[1].len(),
+            items: g.inv[0].len() + g.inv[1].len(),
+            owner: g_owner(self.owner),
+            seats: [
+                LiveSeat::of(Era::Curator, self.owner, self.seats[0].is_some()),
+                LiveSeat::of(Era::Archivist, self.owner, self.seats[1].is_some()),
+            ],
+        }
+    }
+}
+fn g_owner(era: Era) -> &'static str { match era { Era::Curator => "Curator", Era::Archivist => "Archivist" } }
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Live {
+    pub uptime_secs: u64,
+    pub online: usize,
+    pub seated: usize,
+    pub connecting: usize,
+    pub rooms_open: usize,
+    pub playing: usize,
+    pub lobby: usize,
+    pub waiting: usize,
+    pub finished: usize,
+    pub max_rooms: usize,
+    pub max_players: usize,
+    pub chapters: LiveChapters,
+    pub honks: u32,
+    pub longest_ms: u64,
+    pub rooms: Vec<LiveRoom>,
+    pub players: Vec<LivePlayer>,
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveChapters { pub study: usize, pub clocktower: usize, pub observatory: usize, pub victory: usize }
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveRoom {
+    pub id: String,
+    pub status: &'static str,
+    pub chapter: &'static str,
+    pub progress: usize,
+    pub clock_ms: u64,
+    pub began: bool,
+    pub relaxed: bool,
+    pub honks: u32,
+    pub notes: usize,
+    pub items: usize,
+    pub owner: &'static str,
+    pub seats: [LiveSeat; 2],
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSeat { pub era: &'static str, pub year: &'static str, pub role: &'static str, pub owner: bool, pub present: bool }
+impl LiveSeat {
+    fn of(era: Era, owner: Era, present: bool) -> Self {
+        Self { era: g_owner(era), year: era.year(), role: era.title(), owner: owner == era, present }
+    }
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LivePlayer { pub room: String, pub era: &'static str, pub year: &'static str, pub role: &'static str, pub owner: bool, pub status: &'static str }

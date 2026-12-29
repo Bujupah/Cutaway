@@ -8,6 +8,7 @@ async fn main() {
     let port = match std::env::var("PORT") { Ok(p) => p.parse().unwrap_or_else(|_| fail(format!("PORT must be a number, not {p:?}."))), Err(_) => DEFAULT_PORT };
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await { Ok(l) => l, Err(e) => fail(format!("Cannot listen on {host}:{port}: {e}")) };
     println!("Cutaway server on ws://{host}:{port}{}", cutaway_sim::wire::PATH);
+    println!("Live rooms: http://{host}:{port}/live");
     tokio::select! {
         r = serve(listener, Config::default()) => if let Err(e) = r { fail(format!("Server stopped: {e}")) },
         _ = stop() => println!("Stopping. Players reconnect and bring their games along."),

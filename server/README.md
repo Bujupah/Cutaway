@@ -15,7 +15,8 @@ cargo run -p cutaway-server
 Point the game at it with `CUTAWAY_SERVER=ws://127.0.0.1:5925 cargo run`.
 
 - `rooms.rs` holds the games. The server runs the same rules as the game (`../sim`), stamps every action and tells both players.
-- `lib.rs` is the network: `/play` for games, `/health` for hosting services.
+- `lib.rs` is the network: `/play` for games, `/health` for hosting services, `/live` for a public page of rooms and players.
+- `/live` updates in the browser every second. `/live.json` is the same picture as JSON. Join codes and room keys are left out, so watching the page does not let anyone join.
 - **Restart**: players reconnect by themselves and bring their copy of the game, from which the room is rebuilt.
 - **Empty rooms** are forgotten after 30 minutes. Their clock stands still meanwhile.
 - **Versions**: `wire::version()` changes by itself when puzzles or saved data change. Old games are told to update, so

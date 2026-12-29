@@ -1,7 +1,7 @@
 //! Real sockets on localhost: bots that know the puzzles play through the server.
 use cutaway_server::{Config, serve};
 use cutaway_sim::{Action, Chapter, Era, Game, PropId, wire::*};
-use std::{net::TcpStream, time::{Duration, Instant}};
+use std::{io::{Read, Write}, net::TcpStream, time::{Duration, Instant}};
 use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
 
 /// "Port" of the server in CUTAWAY_SERVER.
@@ -213,4 +213,40 @@ fn play_at(a: &mut Bot, b: &mut Bot, patience: Duration, stop: impl Fn(&Game) ->
     let mut c = Bot::new(s.port);
     c.send(&ToServer::Join { code });
     until("forgotten", &mut [&mut c], |b| b[0].denied == Some(Deny::NoSuchRoom));
+}
+
+fn http_get(port: u16, path: &str) -> String {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut buf = Vec::new();
+    let mut tmp = [0; 1024];
+    loop {
+        match s.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => { buf.extend_from_slice(&tmp[..n]); if path == "/live/events" && buf.windows(5).any(|w| w == b"data:") { break; } }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+#[test] fn live_page_shows_rooms_without_codes() {
+    let s = start(0, Config::default());
+    let empty = http_get(s.port, "/live.json");
+    assert!(empty.contains("200"), "{empty}");
+    assert!(empty.contains("\"roomsOpen\":0"), "{empty}");
+    let page = http_get(s.port, "/live");
+    assert!(page.contains("text/html"), "{page}");
+    assert!(page.contains("Cutaway Live"), "{page}");
+    let (a, b) = pair(s.port, 9, Era::Curator);
+    let (code, key) = (a.code(), a.seat.as_ref().unwrap().key.clone());
+    let live = http_get(s.port, "/live.json");
+    assert!(live.contains("\"playing\":1"), "{live}");
+    assert!(live.contains("\"seated\":2"), "{live}");
+    assert!(live.contains("The Study"), "{live}");
+    assert!(!live.contains(&code), "join code leaked: {live}");
+    assert!(!live.contains(&key), "room key leaked: {live}");
+    let events = http_get(s.port, "/live/events");
+    assert!(events.contains("text/event-stream"), "{events}");
+    drop((a, b));
 }

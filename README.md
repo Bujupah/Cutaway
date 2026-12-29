@@ -44,11 +44,13 @@ Keys can be changed under Settings, Controls. Text size, contrast, captions, red
 
 - `docs/ARCHITECTURE.md` explains the code. The rules of the game live in `sim/` and do not depend on Bevy.
 - `server/` is the online game server, see its README. `CUTAWAY_SERVER=ws://...` points the game at another one.
+  Open `http://127.0.0.1:5925/live` while it is running to watch rooms, players and games in real time.
 - `cargo test --workspace` runs everything, including complete campaigns over a simulated bad network.
 - `cargo run -- --playtest [--seed N] [--chapter study|tower|obs] [--menu]` plays the game by itself with real clicks and
   key presses, and fails if something needed cannot be reached.
   Add `--compact` to check the zoom controls and use the on-screen era swap at 844 x 390.
   `--online host` and `--online CODE` do the same for two copies playing together.
+  Add `--wait-for-guest` to the host command to test joining before the host enters the manor.
 - `cargo run -- --shot out.png [--chapter ...] [--era a|b] [--steps N]` saves a screenshot without opening a window.
 - `tools/blender/*.py` regenerate the models in `assets/models`. `credits.txt` lists where everything comes from.
 

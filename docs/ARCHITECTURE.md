@@ -21,7 +21,7 @@ serde snapshot on join. Frame order is `core::Flow`: Input -> Net -> Apply -> Re
 |---|---|
 | sim/src/types.rs, lib.rs | vocabulary: Era, PropId, Action, Effect, Item, Sfx, Glyph, Panel; Game |
 | sim/src/wire.rs | messages, join codes and version check shared with the server |
-| server/ | online game server: rooms in memory over WebSocket |
+| server/ | online game server: rooms in memory over WebSocket; `/live` is the public dashboard |
 | src/online.rs | the game's side of it; both players are `Mode::Join` |
 | src/playtest.rs | plays the game through the real input path |
 | sim/src/{study,clocktower,observatory}.rs | puzzle logic, text, panels, solver per chapter |

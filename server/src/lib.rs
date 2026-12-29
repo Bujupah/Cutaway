@@ -1,9 +1,10 @@
 //! Cutaway's online game server. `rooms.rs` holds the games; this file is the network around them.
+pub mod live;
 pub mod rooms;
 use axum::{Router, extract::{State, WebSocketUpgrade, ws::{Message, WebSocket}}, response::Response, routing::get};
 use cutaway_sim::wire::*;
 use futures_util::{SinkExt, StreamExt};
-use rooms::{Conn, Rooms, json};
+use rooms::{Conn, Live, Rooms, json};
 use std::{sync::{Arc, Mutex, MutexGuard, atomic::{AtomicU64, AtomicUsize, Ordering}}, time::{Duration, Instant}};
 use tokio::{net::TcpListener, sync::mpsc, time::{interval, sleep, timeout}};
 
@@ -20,17 +21,27 @@ const RATE: f32 = 20.0;
 const BURST: f32 = 40.0;
 const WRONG_CODES: u32 = 8;
 
-struct Server { rooms: Mutex<Rooms>, next: AtomicU64, online: AtomicUsize, config: Config }
-impl Server { fn rooms(&self) -> MutexGuard<'_, Rooms> { self.rooms.lock().unwrap_or_else(|e| e.into_inner()) } }
+pub(crate) struct Server { rooms: Mutex<Rooms>, next: AtomicU64, online: AtomicUsize, config: Config, started: Instant }
+impl Server {
+    fn rooms(&self) -> MutexGuard<'_, Rooms> { self.rooms.lock().unwrap_or_else(|e| e.into_inner()) }
+    pub(crate) fn live(&self) -> Live { self.rooms().live(self.online.load(Ordering::Relaxed), self.started.elapsed(), self.config.max_rooms, self.config.max_players) }
+}
 /// Leaves the room however the connection ends.
 struct Present<'a>(&'a Server, Conn);
 impl Drop for Present<'_> { fn drop(&mut self) { self.0.rooms().leave(self.1); self.0.online.fetch_sub(1, Ordering::Relaxed); } }
 
 pub async fn serve(listener: TcpListener, config: Config) -> std::io::Result<()> {
-    let s = Arc::new(Server { rooms: Mutex::new(Rooms::new(config.max_rooms, config.keep_empty)), next: AtomicU64::new(1), online: AtomicUsize::new(0), config });
+    let s = Arc::new(Server { rooms: Mutex::new(Rooms::new(config.max_rooms, config.keep_empty)), next: AtomicU64::new(1), online: AtomicUsize::new(0), config, started: Instant::now() });
     let clock = s.clone();
     let ticking = tokio::spawn(async move { let mut i = interval(Duration::from_millis(200)); i.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay); loop { i.tick().await; clock.rooms().tick(); } });
-    let app = Router::new().route("/", get(|| async { "Cutaway server: running\n" })).route("/health", get(|| async { "ok" })).route(PATH, get(upgrade)).with_state(s);
+    let app = Router::new()
+        .route("/", get(|| async { "Cutaway server: running\n" }))
+        .route("/health", get(|| async { "ok" }))
+        .route("/live", get(live::page))
+        .route("/live.json", get(live::snapshot))
+        .route("/live/events", get(live::events))
+        .route(PATH, get(upgrade))
+        .with_state(s);
     let r = axum::serve(listener, app).await;
     ticking.abort();
     r

@@ -73,10 +73,13 @@ fn run(time: Res<Time<Real>>, server: Res<Server>, mut o: ResMut<Online>, mut s:
     if !o.busy() { local.clear(); return; }
     let o = &mut *o;
     let Err(why) = step(o, &server.0, time.delta_secs(), &mut s, &state, &mut local, &mut start, &mut out) else {
-        let now = match &o.seat {
-            Some(seat) if o.open && (s.partner || !seat.began && !seat.owner) => if seat.began { NetStatus::Connected } else { NetStatus::Connecting },
-            Some(seat) if o.open => NetStatus::Room { code: seat.code.clone() },
-            _ => NetStatus::Connecting,
+        let now = match o.seat.as_ref().filter(|_| o.open) {
+            // Only the guest waits for Begin. The host needs the start button
+            // both before and after the guest joins the lobby.
+            Some(seat) if !seat.owner && !seat.began => NetStatus::Connecting,
+            Some(_) if s.partner => NetStatus::Connected,
+            Some(seat) => NetStatus::Room { code: seat.code.clone() },
+            None => NetStatus::Connecting,
         };
         status.set_if_neq(now);
         return;
@@ -260,6 +263,7 @@ mod tests {
         let NetStatus::Room { code } = status(&a) else { unreachable!() };
         b.world_mut().write_message(RoomCmd::Join { code: code.clone() });
         until("colleague in the lobby", &mut [&mut a, &mut b], |x| s(x[0]).partner);
+        assert_eq!(status(&a), NetStatus::Connected, "host must still see Enter the manor");
         assert_eq!((state(&a), state(&b), status(&b)), (AppState::Menu, AppState::Menu, NetStatus::Connecting));
         a.world_mut().write_message(RoomCmd::Begin);
         until("the game", &mut [&mut a, &mut b], |x| x.iter().all(|x| state(x) == AppState::Intro && status(x) == NetStatus::Connected));

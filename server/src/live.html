@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cutaway Live</title>
+  <meta name="description" content="Rooms, players and games currently open on the Cutaway server.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%2312191f'/><circle cx='16' cy='16' r='9' fill='none' stroke='%23e3a635' stroke-width='2'/><path d='M16 9v7l5 3' fill='none' stroke='%23f5ebd1' stroke-width='2' stroke-linecap='round'/></svg>">
+  <style>
+    :root {
+      --ink: #12191f;
+      --ink-2: #1a242c;
+      --paper: #f5ebd1;
+      --soft: #c9bea6;
+      --brass: #e3a635;
+      --brass-dim: #8a6a28;
+      --teal: #3d9a96;
+      --teal-text: #7fd4cf;
+      --warm: #d7b07a;
+      --cool: #8eb4bc;
+      --card: rgba(18, 26, 31, 0.92);
+      --line: rgba(227, 166, 53, 0.35);
+      --danger: #e07a6a;
+      --ok: #8fbf7a;
+      --shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      color: var(--paper);
+      background:
+        radial-gradient(1200px 500px at 10% -10%, rgba(227, 166, 53, 0.16), transparent 55%),
+        radial-gradient(900px 480px at 110% 0%, rgba(61, 154, 150, 0.18), transparent 50%),
+        linear-gradient(180deg, #0d1318 0%, var(--ink) 40%, #0f1714 100%);
+      font: 16px/1.5 "Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif;
+    }
+    a { color: var(--brass); }
+    a:focus-visible, button:focus-visible { outline: 3px solid var(--teal-text); outline-offset: 3px; }
+    .skip {
+      position: absolute; left: 12px; top: -40px; background: var(--brass); color: var(--ink);
+      padding: 8px 12px; z-index: 2;
+    }
+    .skip:focus { top: 12px; }
+    header, main, footer { width: min(1120px, calc(100% - 32px)); margin: 0 auto; }
+    header { padding: 28px 0 12px; display: grid; gap: 18px; }
+    .brand { display: flex; justify-content: space-between; gap: 16px; align-items: flex-end; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: clamp(2rem, 4vw, 3.2rem); letter-spacing: 0.04em; font-weight: 600; }
+    h1 span { color: var(--brass); }
+    .tag { margin: 6px 0 0; color: var(--soft); }
+    .live {
+      display: inline-flex; align-items: center; gap: 8px; min-height: 44px;
+      padding: 8px 14px; border: 1px solid var(--line); border-radius: 999px;
+      background: var(--card); font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      font-size: 0.85rem; letter-spacing: 0.08em; text-transform: uppercase;
+    }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 rgba(143, 191, 122, 0.7); }
+    .dot.stale { background: var(--danger); box-shadow: none; }
+    .eras {
+      display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 18px; overflow: hidden;
+    }
+    .era { padding: 14px 18px; }
+    .era.a { background: linear-gradient(90deg, rgba(215, 176, 122, 0.16), transparent); }
+    .era.b { background: linear-gradient(270deg, rgba(142, 180, 188, 0.16), transparent); text-align: right; }
+    .era strong { display: block; font-size: 0.78rem; letter-spacing: 0.16em; text-transform: uppercase; color: var(--soft); }
+    .era.a strong { color: var(--warm); }
+    .era.b strong { color: var(--cool); }
+    main { padding: 8px 0 48px; display: grid; gap: 28px; }
+    h2 { margin: 0 0 12px; font-size: 1.15rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--brass); }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+    .stat, .panel, .room {
+      background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow);
+    }
+    .stat { padding: 16px 16px 14px; min-height: 108px; }
+    .stat b { display: block; font-size: 2rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .stat span { color: var(--soft); font-size: 0.92rem; }
+    .split { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 16px; }
+    .panel { padding: 18px; }
+    .bars { display: grid; gap: 10px; }
+    .bar { display: grid; grid-template-columns: 9.5rem 1fr 2.2rem; gap: 10px; align-items: center; }
+    .bar i { display: block; height: 10px; border-radius: 99px; background: #2a353c; overflow: hidden; }
+    .bar i em { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--brass), var(--teal)); }
+    .meta { display: grid; gap: 8px; color: var(--soft); }
+    .meta strong { color: var(--paper); font-variant-numeric: tabular-nums; }
+    .rooms { display: grid; gap: 12px; }
+    .room { padding: 16px 18px; display: grid; gap: 12px; }
+    .room-top { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: baseline; }
+    .room h3 { margin: 0; font-size: 1.2rem; }
+    .pill {
+      display: inline-flex; align-items: center; min-height: 28px; padding: 2px 10px; border-radius: 999px;
+      border: 1px solid var(--line); font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase;
+    }
+    .pill.playing { color: var(--ok); }
+    .pill.lobby { color: var(--brass); }
+    .pill.waiting { color: var(--soft); }
+    .pill.finished { color: var(--teal-text); }
+    .seats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .seat { padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); }
+    .seat.a { border-color: rgba(215, 176, 122, 0.35); }
+    .seat.b { border-color: rgba(142, 180, 188, 0.35); }
+    .seat small { display: block; color: var(--soft); }
+    .facts { display: flex; flex-wrap: wrap; gap: 8px 16px; color: var(--soft); font-size: 0.95rem; }
+    .facts strong { color: var(--paper); font-variant-numeric: tabular-nums; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid rgba(227, 166, 53, 0.18); }
+    th { color: var(--soft); font-weight: 600; font-size: 0.85rem; letter-spacing: 0.06em; text-transform: uppercase; }
+    .empty { color: var(--soft); padding: 18px; }
+    footer { padding: 0 0 32px; color: var(--soft); font-size: 0.92rem; }
+    @media (max-width: 860px) {
+      .stats, .split, .seats, .eras { grid-template-columns: 1fr; }
+      .era.b { text-align: left; }
+      .bar { grid-template-columns: 1fr; gap: 4px; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .dot { animation: pulse 1.8s ease-out infinite; }
+      .stat b, .bar i em { transition: width 240ms ease, color 240ms ease; }
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(143, 191, 122, 0.55); }
+      100% { box-shadow: 0 0 0 10px rgba(143, 191, 122, 0); }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to live figures</a>
+  <header>
+    <div class="brand">
+      <div>
+        <h1>Cutaway <span>Live</span></h1>
+        <p class="tag">Two Eras. One Brain Cell. Rooms and players on this server, updated as they play.</p>
+      </div>
+      <div class="live" id="link-state" role="status" aria-live="polite">
+        <span class="dot" id="dot" aria-hidden="true"></span>
+        <span id="link-label">Connecting</span>
+      </div>
+    </div>
+    <div class="eras" aria-hidden="true">
+      <div class="era a"><strong>1924 · The Curator</strong>Warm brass, the manor as it was.</div>
+      <div class="era b"><strong>1994 · The Archivist</strong>Cool plastic, the same rooms later.</div>
+    </div>
+  </header>
+  <main id="main">
+    <section aria-labelledby="now-heading">
+      <h2 id="now-heading">Right now</h2>
+      <div class="stats" id="stats"></div>
+    </section>
+    <div class="split">
+      <section class="panel" aria-labelledby="chapters-heading">
+        <h2 id="chapters-heading">Chapters in progress</h2>
+        <div class="bars" id="chapters"></div>
+      </section>
+      <section class="panel" aria-labelledby="load-heading">
+        <h2 id="load-heading">Server</h2>
+        <div class="meta" id="server-meta"></div>
+      </section>
+    </div>
+    <section aria-labelledby="rooms-heading">
+      <h2 id="rooms-heading">Current rooms</h2>
+      <div class="rooms" id="rooms"></div>
+    </section>
+    <section class="panel" aria-labelledby="players-heading">
+      <h2 id="players-heading">Online players</h2>
+      <div id="players"></div>
+    </section>
+  </main>
+  <footer>
+    Join codes stay private, so a visitor cannot walk into someone else’s game.
+    Figures refresh every second. Empty rooms wait half an hour for their players to return.
+  </footer>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const statsEl = $("stats"), chaptersEl = $("chapters"), roomsEl = $("rooms");
+    const playersEl = $("players"), metaEl = $("server-meta");
+    const dot = $("dot"), linkLabel = $("link-label");
+    let last = 0, source = null, poll = null;
+
+    const fmtClock = (ms) => {
+      const s = Math.max(0, Math.floor(ms / 1000));
+      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+      return h ? `${h}:${String(m).padStart(2,"0")}:${String(r).padStart(2,"0")}` : `${m}:${String(r).padStart(2,"0")}`;
+    };
+    const fmtUptime = (s) => {
+      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+      if (h) return `${h}h ${m}m`;
+      if (m) return `${m}m ${s % 60}s`;
+      return `${s}s`;
+    };
+    const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const setLink = (ok, text) => { dot.classList.toggle("stale", !ok); linkLabel.textContent = text; };
+
+    function stat(value, label) {
+      return `<article class="stat"><b>${esc(value)}</b><span>${esc(label)}</span></article>`;
+    }
+    function chapterBar(name, n, total) {
+      const pct = total ? Math.round(n / total * 100) : 0;
+      return `<div class="bar"><span>${esc(name)}</span><i aria-hidden="true"><em style="width:${pct}%"></em></i><strong>${n}</strong></div>`;
+    }
+    function seat(s, cls) {
+      const who = s.present ? "Connected" : "Seat empty";
+      const host = s.owner ? " · host" : "";
+      return `<div class="seat ${cls}"><strong>${esc(s.role)}</strong><small>${esc(s.year)} · ${who}${host}</small></div>`;
+    }
+    function roomCard(r) {
+      return `<article class="room">
+        <div class="room-top">
+          <h3>Manor ${esc(r.id)}</h3>
+          <span class="pill ${esc(r.status)}">${esc(r.status)}</span>
+        </div>
+        <div class="seats">${seat(r.seats[0], "a")}${seat(r.seats[1], "b")}</div>
+        <div class="facts">
+          <span>Chapter <strong>${esc(r.chapter)}</strong></span>
+          <span>Clock <strong>${fmtClock(r.clockMs)}</strong></span>
+          <span>Notes <strong>${r.notes}</strong></span>
+          <span>Items held <strong>${r.items}</strong></span>
+          <span>Goose honks <strong>${r.honks}</strong></span>
+          ${r.relaxed ? "<span>Relaxed timing</span>" : ""}
+        </div>
+      </article>`;
+    }
+
+    function render(d) {
+      last = Date.now();
+      statsEl.innerHTML = [
+        stat(d.online, "Connections"),
+        stat(d.seated, "Players in rooms"),
+        stat(d.connecting, "Still connecting"),
+        stat(d.roomsOpen, "Open rooms"),
+        stat(d.playing, "Games underway"),
+        stat(d.lobby, "Lobbies"),
+        stat(d.waiting, "Waiting to return"),
+        stat(d.finished, "Finished shifts"),
+      ].join("");
+      const total = d.roomsOpen || 0;
+      chaptersEl.innerHTML = [
+        chapterBar("The Study", d.chapters.study, total),
+        chapterBar("The Clocktower", d.chapters.clocktower, total),
+        chapterBar("The Observatory", d.chapters.observatory, total),
+        chapterBar("Finished", d.chapters.victory, total),
+      ].join("");
+      metaEl.innerHTML = `
+        <div>Uptime <strong>${fmtUptime(d.uptimeSecs)}</strong></div>
+        <div>Capacity <strong>${d.roomsOpen} / ${d.maxRooms}</strong> rooms, <strong>${d.online} / ${d.maxPlayers}</strong> players</div>
+        <div>Goose honks across rooms <strong>${d.honks}</strong></div>
+        <div>Longest clock <strong>${fmtClock(d.longestMs)}</strong></div>`;
+      roomsEl.innerHTML = d.rooms.length ? d.rooms.map(roomCard).join("") : `<p class="empty">No rooms are open. Host a game to see it here.</p>`;
+      if (!d.players.length && !d.connecting) {
+        playersEl.innerHTML = `<p class="empty">Nobody is connected.</p>`;
+      } else {
+        const rows = d.players.map((p) => `<tr>
+          <td>${esc(p.role)}</td><td>${esc(p.year)}</td><td>Manor ${esc(p.room)}</td>
+          <td>${esc(p.status)}</td><td>${p.owner ? "Host" : "Guest"}</td>
+        </tr>`).join("");
+        const extra = d.connecting ? `<p class="empty">${d.connecting} connection${d.connecting === 1 ? "" : "s"} not yet seated.</p>` : "";
+        playersEl.innerHTML = `${extra}<table>
+          <thead><tr><th>Role</th><th>Era</th><th>Room</th><th>Status</th><th>Seat</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="5">No seated players.</td></tr>`}</tbody>
+        </table>`;
+      }
+    }
+
+    async function pull() {
+      try {
+        const r = await fetch("/live.json", { cache: "no-store" });
+        if (!r.ok) throw new Error("bad status");
+        render(await r.json());
+        setLink(true, "Live");
+      } catch {
+        setLink(false, "Reconnecting");
+      }
+    }
+    function listen() {
+      if (source) source.close();
+      source = new EventSource("/live/events");
+      source.onmessage = (e) => { try { render(JSON.parse(e.data)); setLink(true, "Live"); } catch { setLink(false, "Reconnecting"); } };
+      source.onerror = () => { setLink(false, "Reconnecting"); };
+    }
+    pull();
+    listen();
+    poll = setInterval(() => { if (Date.now() - last > 2500) pull(); }, 1000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) pull(); });
+  </script>
+</body>
+</html>

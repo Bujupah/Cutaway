@@ -3,7 +3,7 @@
 //! `--online host` opens a room on the game server and prints its code; `--online CODE` joins it. Each bot plays its own era (headless). Exits with an error if anything cannot be reached.
 use crate::{bridge::{camera::MainCam, input::Mouse, interact::{Hover, Overlaid}}, core::*, kit::PropTag, sim::*, ui::panel::Choice};
 use bevy::{app::ScheduleRunnerPlugin, camera::{NormalizedRenderTarget, RenderTarget, primitives::Aabb}, input::{ButtonState, keyboard::{Key, KeyboardInput}, mouse::MouseButtonInput}, picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput}, prelude::*, render::render_resource::TextureFormat, time::TimeUpdateStrategy, window::ExitCondition, winit::WinitPlugin};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use crate::{bridge::camera::CamRig, ui::hud::HudBtn};
 
 const PHONE: (u32, u32) = (844, 390);
@@ -14,11 +14,40 @@ pub fn add(app: &mut App) {
     app.add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() }).disable::<WinitPlugin>())
         .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(33)))
-        .add_systems(PostStartup, setup).add_systems(First, (front_door.run_if(in_state(AppState::Menu).or_else(in_state(AppState::Intro))), play.run_if(not(in_state(AppState::Menu).or_else(in_state(AppState::Intro)))), cursor).chain());
+        .add_systems(PostStartup, setup).add_systems(First, (
+            front_door.run_if(in_state(AppState::Menu).or_else(in_state(AppState::Intro))),
+            play.run_if(not(in_state(AppState::Menu).or_else(in_state(AppState::Intro)))).run_if(ready_for_input),
+            cursor,
+        ).chain());
+}
+
+// The headless loop can run many frames in one network round trip. Wait for
+// the server to apply our click before asking the solver for another move.
+fn ready_for_input(
+    session: Res<Session>,
+    mut sent: MessageReader<Intent>,
+    mut applied: MessageReader<Authoritative>,
+    mut reset: MessageReader<GameReset>,
+    mut pending: Local<Option<(Action, Instant)>>,
+) -> bool {
+    if session.mode != Mode::Join { return true; }
+    if let Some(intent) = sent.read().last() {
+        *pending = Some((intent.action.clone(), Instant::now()));
+    }
+    if let Some((action, since)) = pending.as_ref() {
+        let confirmed = applied.read().any(|a| a.0.era == session.era && a.0.action == *action);
+        if !confirmed && reset.is_empty() && since.elapsed() < Duration::from_secs(5) {
+            return false;
+        }
+        *pending = None;
+    }
+    applied.clear();
+    reset.clear();
+    true
 }
 #[derive(Resource)] struct Screen(Handle<Image>, Entity, (u32, u32));
 #[derive(Default, Debug, Clone)] enum Step { #[default] Think, /// try candidate screen points until the prop is hovered
-    Aim { id: PropId, pts: Vec<Vec2>, i: usize, hits: Vec<Vec2> }, Down { at: Vec2, ui: bool }, Up { at: Vec2, ui: bool }, Type(Vec<char>), Settle }
+    Aim { id: PropId, pts: Vec<Vec2>, i: usize, hits: Vec<Vec2> }, Down { at: Vec2, ui: bool }, Up { at: Vec2, ui: bool, button: MouseButton }, Type(Vec<char>), Settle }
 #[derive(Default)] struct Bot { zoom_checks: usize, step: Step, wait: u32, stuck: u32, done: usize, before: Option<Game>, small: Vec<(Era, PropId, usize, usize)>, frame: u32 }
 
 fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, cam: Query<Entity, With<MainCam>>, mut start: MessageWriter<StartGame>) {
@@ -118,15 +147,19 @@ fn play(mut b: Local<Bot>, screen: Option<Res<Screen>>, s: Res<Session>, ov: Res
             b.step = Step::Down { at, ui: false }; b.wait = 1;
         }
         Step::Down { at, ui } => {
+            let secondary = !ui && matches!(action, Action::Alt(_));
+            let button = if secondary { MouseButton::Right } else { MouseButton::Left };
+            let pointer = if secondary { PointerButton::Secondary } else { PointerButton::Primary };
             mouse.pos = Some(at);
             ptr.write(PointerInput::new(PointerId::Mouse, loc(at), PointerAction::Move { delta: Vec2::ONE }));
-            ptr.write(PointerInput::new(PointerId::Mouse, loc(at), PointerAction::Press(PointerButton::Primary)));
-            if !ui { btn.write(MouseButtonInput { button: MouseButton::Left, state: ButtonState::Pressed, window: screen.1 }); }
-            b.step = Step::Up { at, ui }; b.wait = 1;
+            ptr.write(PointerInput::new(PointerId::Mouse, loc(at), PointerAction::Press(pointer)));
+            if !ui { btn.write(MouseButtonInput { button, state: ButtonState::Pressed, window: screen.1 }); }
+            b.step = Step::Up { at, ui, button }; b.wait = 1;
         }
-        Step::Up { at, ui } => {
-            ptr.write(PointerInput::new(PointerId::Mouse, loc(at), PointerAction::Release(PointerButton::Primary)));
-            if !ui { btn.write(MouseButtonInput { button: MouseButton::Left, state: ButtonState::Released, window: screen.1 }); }
+        Step::Up { at, ui, button } => {
+            let pointer = if button == MouseButton::Right { PointerButton::Secondary } else { PointerButton::Primary };
+            ptr.write(PointerInput::new(PointerId::Mouse, loc(at), PointerAction::Release(pointer)));
+            if !ui { btn.write(MouseButtonInput { button, state: ButtonState::Released, window: screen.1 }); }
             b.step = Step::Settle; b.wait = if b.before.is_none() || s.era != era { 24 } else { 3 };
         }
         Step::Type(mut t) => {
@@ -155,6 +188,11 @@ fn front_door(mut n: Local<(u32, usize)>, (mut hold, mut told, mut typed): (Loca
     if let crate::net::NetStatus::Failed(why) = &*status { println!("PLAYTEST FAILED: {why}"); exit.write(AppExit::error()); return; }
     if let (Some("host"), crate::net::NetStatus::Room { code }) = (online.as_deref(), &*status) && !*told { *told = true; println!("ROOM {code}"); }
     let Some(want) = route.get(n.1) else { return };
+    if *want == "Enter the manor" && std::env::args().any(|a| a == "--wait-for-guest")
+        && !matches!(*status, crate::net::NetStatus::Connected)
+    {
+        return;
+    }
     // Type the code the way a player would: click into the field first.
     if let (Some(code), "Join") = (&online, *want) && !*typed {
         let Some((e, t, _)) = fields.iter().next() else { return };
