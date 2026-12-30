@@ -1,0 +1,280 @@
+@font-face {
+  font-family: Caprasimo;
+  src: url(fonts/caprasimo.woff2) format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: Nunito;
+  src: url(fonts/nunito.woff2) format("woff2");
+  font-weight: 200 1000;
+  font-display: swap;
+}
+:root {
+  --ink: #153f3c;
+  --paper: #fff9e9;
+  --gold: #ffca57;
+  --side: max(5.5vw, env(safe-area-inset-left), env(safe-area-inset-right));
+  color: var(--ink);
+  background: var(--paper);
+  font: 650 100%/1.55 Nunito, sans-serif;
+  scroll-behavior: smooth;
+}
+* {box-sizing: border-box}
+body, h1, h2, h3, p {margin: 0}
+a {color: inherit; text-decoration: none}
+button {background: none; color: inherit; border: none; padding: 0; font: inherit; cursor: pointer}
+button, a, summary {touch-action: manipulation; -webkit-tap-highlight-color: transparent}
+:focus-visible {outline: 3px solid #a62922; outline-offset: 5px}
+svg {width: 1.2em; height: 1.2em; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round}
+h1, h2, h3, .brand, .tagline {font: 400 1em/1.15 Caprasimo, Georgia, serif}
+header, footer {
+  display: flex;
+  align-items: center;
+  padding: 0 var(--side);
+  font-size: clamp(1rem, 1.3vw, 1.3rem);
+  font-weight: 900;
+}
+header {
+  position: absolute;
+  inset: env(safe-area-inset-top) 0 auto;
+  height: clamp(72px, 7.4vw, 124px);
+  justify-content: space-between;
+  z-index: 2;
+}
+.brand {display: flex; align-items: center; gap: .22em; letter-spacing: -.04em; font-size: clamp(1.65rem, 2.25vw, 2.6rem)}
+.brand img {width: 1.55em; height: auto; transition: transform .22s}
+.brand:hover img {transform: rotate(13deg)}
+nav {display: flex; gap: 3vw; position: absolute; left: 50%; transform: translateX(-50%)}
+nav a, footer a:not(.brand) {padding: .65em .2em}
+nav a:hover, footer a:not(.brand):hover {text-decoration: underline 2px; text-underline-offset: .28em}
+.button, .round, .github {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .55em;
+  background: var(--paper);
+  border: 2.5px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: 0 .18em 0 var(--ink), inset 0 -.18em 0 #decf9e66;
+  font-weight: 950;
+  line-height: 1;
+  transition: transform .16s ease, box-shadow .16s ease, background .16s;
+}
+.github {min-height: 44px; padding: .65em 1.15em; border-width: 2px; box-shadow: 0 2px 0 var(--ink)}
+.github svg {fill: currentColor; stroke: none}
+.button {padding: .94em 1.45em; font-size: clamp(1rem, 1.5vw, 1.65rem)}
+.primary {background: var(--gold); box-shadow: 0 .18em 0 var(--ink), inset 0 -.21em 0 #efa336, inset 0 .13em 0 #ffe59a}
+.round {width: 46px; height: 46px; flex: none; font-size: 1.2rem}
+#menu {display: none}
+:is(.button, .round, .github):hover {transform: translateY(-3px); background: white}
+.primary:hover {background: #ffda76}
+:is(.button, .round, .github):active {transform: translateY(3px); box-shadow: 0 1px var(--ink)}
+
+.hero {
+  position: relative;
+  height: 52vw;
+  overflow: hidden;
+  background: #92d5fe;
+  isolation: isolate;
+}
+.landscape {
+  position: absolute;
+  inset: 0;
+  background: url(art/manor.webp) center / 100% 100% no-repeat;
+  z-index: -1;
+}
+.intro {
+  position: absolute;
+  left: 4%;
+  top: 46%;
+  transform: translateY(-50%);
+  width: 41%;
+  text-align: center;
+}
+h1 {
+  position: relative;
+  display: inline-block;
+  color: #fff5d5;
+  font-size: 8.1vw;
+  letter-spacing: -.039em;
+  line-height: 1.13;
+  -webkit-text-stroke: .068em var(--ink);
+  paint-order: stroke fill;
+  filter: drop-shadow(0 .05em 0 var(--ink));
+}
+.spark {position: absolute; height: .34em; width: .29em; color: var(--ink)}
+.spark:first-child {left: -.22em; top: .02em; transform: rotate(-12deg)}
+.spark:nth-child(2) {right: .02em; top: -.04em; transform: rotate(11deg)}
+.spark:last-child {right: -.35em; top: .2em; font-size: .58em}
+.tagline {font-size: 2.23vw; margin: .68em 0 .45em; letter-spacing: -.025em}
+.pitch {
+  font-weight: 750;
+  max-width: 21em;
+  margin: 0 auto;
+  text-wrap: balance;
+  font-size: clamp(1rem, 1.5vw, 1.8rem);
+  line-height: 1.38;
+}
+.actions {display: flex; justify-content: center; gap: 1.3vw; margin-top: 2.05vw}
+.actions .primary {padding-inline: 1.35em}
+.edge {position: absolute; width: 100%; height: 4vw; left: 0; bottom: -2px; fill: var(--paper); stroke: none}
+.goose {position: absolute; left: 73%; width: 15%; top: 49%; height: 40%; border-radius: 42%}
+.goose span:not(:empty) {
+  position: absolute; bottom: 96%; right: 48%; transform: rotate(-7deg);
+  width: max-content; max-width: min(12em, 55vw); line-height: 1.25; padding: .65em 1em;
+  border: 2px solid var(--ink); background: var(--paper); box-shadow: 0 3px var(--ink);
+  font-size: clamp(1rem, 1.6vw, 1.7rem); font-weight: 950; border-radius: 1em 1em 0 1em;
+  animation: pop .2s both;
+}
+@keyframes pop {from {scale: .8; opacity: 0}}
+#about, #faq {margin: auto; text-align: center; max-width: 52rem; padding: clamp(2rem, 4vw, 5rem) 1.4rem}
+h2 {display: flex; align-items: center; justify-content: center; gap: .35em; font-size: clamp(1.7rem, 3.5vw, 3.75rem); letter-spacing: -.035em}
+h2 svg {color: #6a9947; flex: none}
+h2 svg:last-child {transform: scaleX(-1)}
+#about > p {font-size: clamp(1.05rem, 1.4vw, 1.3rem); margin: 1em auto 0; max-width: 37em; text-wrap: pretty}
+#gallery {padding-top: 2.5rem; max-width: 94%; margin: auto}
+.frame {position: relative; background: #fff; padding: .55rem; border: 3px solid; border-radius: 1.5rem; box-shadow: 0 5px var(--ink)}
+.frame img {display: block; width: 100%; height: auto; border-radius: .85rem}
+.frame .round {position: absolute; top: calc(50% - 24px); background: var(--gold)}
+.prev {left: -25px}
+.prev svg {transform: rotate(180deg)}
+.next {right: -25px}
+.caption {display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin: 1.5rem .35rem 0}
+.caption h3 {font-size: clamp(1.1rem, 2.1vw, 2rem); text-align: left}
+.switch {display: flex; border: 2px solid var(--ink); border-radius: 999px; padding: 3px; background: white}
+.switch button {flex: 1; min-height: 44px; border-radius: 999px; padding-inline: 1.2em; font-weight: 950; line-height: 1.1}
+.switch button[aria-pressed="true"] {background: var(--ink); color: var(--paper)}
+.switch button[aria-pressed="false"]:hover {background: #fff0be}
+#faq {max-width: 48rem; text-align: left; padding-top: 1.7rem}
+#faq h2 {margin-bottom: .75em}
+details {border-bottom: 2px dashed #decfa9}
+summary {font-size: clamp(1.05rem, 1.35vw, 1.25rem); font-weight: 950; cursor: pointer; display: flex; justify-content: space-between; align-items: center; padding: 1em 0; gap: 1em}
+summary::-webkit-details-marker {display: none}
+summary::after {content: "+"; font-size: 1.5em; line-height: 1}
+[open] summary::after {content: "−"}
+details p {padding-bottom: 1.3em; font-size: 1.07rem}
+footer {background: #e2efd8; gap: 1.7rem; padding-block: 1.8rem max(1.8rem, env(safe-area-inset-bottom)); font-size: 1rem}
+footer .brand {margin-right: auto; font-size: 1.55rem}
+dialog {border: 3px solid; background: var(--paper); border-radius: 2rem; color: var(--ink); width: min(94%, 32rem); max-height: 93dvh; padding: 1.7rem; text-align: center; box-shadow: 0 6px var(--ink)}
+dialog::backdrop {background: #102e39a8}
+body:has(dialog[open]) {overflow: hidden}
+dialog form {float: right}
+dialog h2 {font-size: 2rem; min-height: 48px; justify-content: start}
+dialog h3 {font-size: 1.3rem; margin: 1em 0 .3em}
+dialog p, dialog h3 {text-align: left}
+dialog .switch {margin: 1.2rem 0 .8rem}
+dl {display: grid; grid-template-columns: auto 1fr; text-align: left; margin: 0 0 1rem; gap: .23rem}
+dd {text-align: right; font-weight: 900; margin: 0}
+dialog .button {font-size: 1.05rem}
+#source p {margin: 1rem 0}
+#source code {font-size: .95em; font-weight: bold; white-space: nowrap}
+.guide-link, details a {font-weight: 900; text-decoration: underline; text-underline-offset: .2em}
+.guide-link {display: block; width: fit-content; margin: 1rem auto 0; padding: .6em}
+#done {min-width: 9rem}
+@media (max-width: 1000px) {
+  .hero {height: 56vw}
+  .intro {left: 2%; width: 45%; top: 48%}
+  .tagline {font-size: 2.6vw}
+  .actions .button {padding: .8em 1em}
+  .pitch {max-width: 90%}
+  .actions {margin-top: 1.4rem}
+}
+@media (max-width: 760px) {
+  header {height: 64px}
+  .brand {font-size: 1.45rem}
+  .github {font-size: .9rem}
+  .intro {top: 50%}
+  .pitch {font-size: .9rem}
+  .actions {margin-top: .9rem}
+  .actions .button {font-size: .88rem; padding: .78em .85em; border-width: 2px; gap: .4em}
+  .caption {margin-inline: 0}
+  .caption .switch button {padding-inline: .75em}
+  .frame {padding: 5px}
+  .round {border-width: 2px; width: 44px; height: 44px}
+  footer {gap: .75rem; font-size: .91rem}
+  footer .brand {font-size: 1.15rem}
+}
+@media (max-width: 660px) {
+  #menu {display: inline-flex; margin-left: .65rem}
+  .github {margin-left: auto; padding: .65em .85em}
+  nav {display: none; transform: none; left: auto; top: 100%; right: var(--side); flex-direction: column; gap: 0; min-width: 10rem; background: var(--paper); border: 2px solid; border-radius: 1.2rem; padding: .35rem 1rem; box-shadow: 0 3px var(--ink)}
+  header:has([aria-expanded="true"]) nav {display: flex}
+  h2 svg {width: .93em}
+  .caption h3 {font-size: 1rem}
+}
+@media (min-width: 560px) and (max-width: 1000px) and (orientation: landscape) {
+  .hero {height: max(47vw, min(100svh, 56vw))}
+  .landscape {height: max(50vw, 100%)}
+  .intro {top: 52%; left: max(2%, env(safe-area-inset-left))}
+  .actions {margin-top: 1.4vw}
+  .actions .button {min-height: 44px; white-space: nowrap; padding: .65em .85em}
+  .edge {height: 3vw}
+}
+@media (min-width: 560px) and (max-width: 660px) and (orientation: landscape) {
+  .github {position: absolute; right: 34%; padding: .5em .8em}
+  .actions .button {padding-inline: .52em; font-size: .84rem}
+  .intro {top: 53%}
+  .pitch {font-size: .85rem}
+}
+@media (max-width: 700px) and (orientation: portrait), (max-width: 559px) {
+  .hero {height: auto; background: linear-gradient(#92d4ff, #ccefff 38%, #90d3fe 60%)}
+  .landscape {position: relative; width: 179%; margin-left: -79%; aspect-ratio: 2; mask-image: linear-gradient(transparent, black 17%)}
+  .intro {position: static; width: 100%; transform: none; padding: calc(96px + env(safe-area-inset-top)) 3vw 0; margin-bottom: 1vw}
+  .hero {display: flex; flex-direction: column-reverse}
+  h1 {font-size: 17.8vw}
+  .tagline {font-size: 5.9vw; margin-top: .6em}
+  .pitch {font-size: clamp(1rem, 4vw, 1.2rem); max-width: min(94%, 21em)}
+  .actions {margin-top: 1.25rem; gap: 3vw}
+  .actions .button {font-size: clamp(.92rem, 4.25vw, 1.1rem); padding: .9em 1.2em}
+  .edge {height: 7vw; width: 170%}
+  .goose span:not(:empty) {right: 30%}
+  dialog {padding: 1.25rem}
+  dialog h2 {font-size: 1.6rem}
+}
+@media (max-width: 370px) {
+  .actions .button {padding-inline: .7em}
+  .github {font-size: .8rem}
+  .brand {font-size: 1.25rem}
+  footer .brand {font-size: 0}
+  footer .brand img {width: 2.5rem}
+}
+@media (orientation: portrait) and (max-height: 700px) {
+  dialog {font-size: .9rem; line-height: 1.35; padding: .85rem 1rem 1rem}
+  dialog h2 {font-size: 1.4rem}
+  dialog h3 {font-size: 1.1rem; margin: .5em 0 .2em}
+  dialog .switch {margin: .7rem 0}
+  dialog .switch button {padding-inline: .5em}
+  dialog .button {font-size: .95rem; padding-block: .75em}
+  dialog dl {margin-bottom: .75em}
+}
+@media (orientation: landscape) and (min-width: 560px) and (max-height: 680px) {
+  #gallery {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 9.5rem;
+    gap: 2.3rem;
+    align-items: center;
+    max-width: min(94%, calc(150svh + 7rem));
+    padding-top: .9rem;
+  }
+  .caption {flex-direction: column; margin: 0; gap: 1rem}
+  .caption h3 {font-size: 1.3rem; text-align: center}
+  .caption .switch button {padding-inline: .78em}
+  dialog {width: min(calc(100% - var(--side) * 2), 47rem); padding: .75rem 1.25rem 1.1rem; line-height: 1.35}
+  dialog h2 {font-size: 1.55rem}
+  dialog h3 {margin: .5em 0 .22em; font-size: 1.1rem}
+  .guide-body {display: grid; grid-template-columns: 1.15fr 1fr; align-items: center; gap: 1.4rem}
+  dialog .switch {margin: .4em 0 .7em}
+  dialog .switch button {padding-inline: .3em}
+  dialog dl {margin-bottom: .8em}
+  dialog .button {font-size: 1rem; min-height: 44px; padding-block: .6em}
+  #source p {margin: .6rem 0}
+  .guide-link {display: inline-block; margin: 0 0 0 1em}
+}
+@media (orientation: landscape) and (min-width: 560px) and (max-height: 360px) {
+  dialog {font-size: .875rem; width: 95%; padding: .5rem 1rem 1rem; line-height: 1.25}
+  .guide-body {grid-template-columns: 1.1fr 1fr; gap: 1rem}
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {scroll-behavior: auto}
+  *, *::before, *::after {animation: none !important; transition: none !important}
+}
