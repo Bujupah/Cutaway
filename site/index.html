@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#91d3fc">
+  <title>Cutaway · Two Eras. One Brain Cell.</title>
+  <meta name="description" content="A cozy co-op puzzle game in one manor, 70 years apart. Trade clues between 1924 and 1994 with a friend or explore both eras solo.">
+  <link rel="icon" href="art/goose.svg">
+  <link rel="preload" href="fonts/caprasimo.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="art/manor.webp" as="image">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
+</head>
+<body id="top">
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="gamepad" viewBox="0 0 24 24">
+      <path d="M9 5h6q5-1 6 5l1 6c.5 4-3 5-5 2l-2-2H9l-2 2c-2 3-5.5 2-5-2l1-6q1-6 6-5ZM6 11h4M8 9v4M15 12h.1M18 10h.1"/>
+    </symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="spark" viewBox="0 0 32 40"><path d="M16 2Q18 17 30 20 18 23 16 38 14 23 2 20 14 17 16 2Z" fill="#ffd165" stroke-width="2.5"/></symbol>
+    <symbol id="sprig" viewBox="0 0 60 44">
+      <path d="M57 34Q29 34 8 14" stroke-width="3"/>
+      <path d="M43 31Q26 20 33 5q13 5 10 26M27 24Q8 25 3 7q17 0 24 17M35 31Q14 25 9 35q14 9 26-4" fill="currentColor"/>
+    </symbol>
+  </svg>
+
+  <header>
+    <a class="brand" href="#top"><img src="art/goose.svg" width="54" height="54" alt="">Cutaway</a>
+    <nav aria-label="Main" id="nav">
+      <a href="#about">About</a>
+      <a href="#gallery">Gallery</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <a class="github" href="https://github.com/Bujupah/Cutaway">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 .7A11.6 11.6 0 0 0 8.3 23.3c.6.1.8-.2.8-.6v-2.2c-3.2.7-3.9-1.4-3.9-1.4-.6-1.3-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.1.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.3 1 .1-.7.4-1.2.8-1.5-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.4-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2 1.9-.5 3.9-.5 5.8 0 2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.1c0 .4.2.7.8.6A11.6 11.6 0 0 0 12 .7Z"/></svg>
+      GitHub
+    </a>
+    <button id="menu" class="round" aria-label="Menu" aria-expanded="false" aria-controls="nav">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    </button>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="title">
+      <div class="landscape">
+        <button class="goose" aria-label="Give the clockwork goose a squeeze">
+          <span role="status"></span>
+        </button>
+      </div>
+      <div class="intro">
+        <h1 id="title">
+          <svg class="spark" aria-hidden="true"><use href="#spark"/></svg>
+          Cutaway
+          <svg class="spark" aria-hidden="true"><use href="#spark"/></svg>
+          <svg class="spark" aria-hidden="true"><use href="#spark"/></svg>
+        </h1>
+        <p class="tagline">Two Eras. One Brain Cell.</p>
+        <p class="pitch">A cozy co-op puzzle game set in the same manor, 70 years apart.</p>
+        <div class="actions">
+          <button class="button primary" id="get" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#gamepad"/></svg>Get the game</button>
+          <button class="button" id="guide" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#book"/></svg>How to play</button>
+        </div>
+      </div>
+      <svg class="edge" preserveAspectRatio="none" viewBox="0 0 1440 56" aria-hidden="true">
+        <path d="M0 32Q45 4 95 23T206 27Q265 5 334 26T480 28Q540 6 618 25T780 24Q837 5 915 26T1068 26Q1122 7 1205 24T1350 26Q1401 8 1440 24V56H0Z"/>
+      </svg>
+    </section>
+
+    <section id="about">
+      <h2><svg aria-hidden="true"><use href="#sprig"/></svg>One manor, two eras<svg aria-hidden="true"><use href="#sprig"/></svg></h2>
+      <p>You're in 1924. Your friend is in 1994. A puff of soot up your chimney leaves a clue in theirs. Compare notes, pass messages, and solve 14 puzzles together.</p>
+      <div id="gallery" role="region" aria-label="Game screenshots">
+        <div class="frame">
+          <img id="scene" src="art/study-a.webp" width="1200" height="800" loading="lazy" alt="The Study in 1924">
+          <button class="round prev" aria-label="Previous room"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+          <button class="round next" aria-label="Next room"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+        </div>
+        <div class="caption">
+          <h3 aria-live="polite">The Study</h3>
+          <div class="switch" role="group" aria-label="View era">
+            <button aria-pressed="true">1924</button>
+            <button aria-pressed="false">1994</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="faq">
+      <h2><svg aria-hidden="true"><use href="#sprig"/></svg>Good to know<svg aria-hidden="true"><use href="#sprig"/></svg></h2>
+      <details><summary>Can I play by myself?</summary>
+        <p>Yes! Choose Local and you’ll get both sets of clues. Jump between eras with Tab or the hourglass in the corner. The puzzles are the same either way.</p>
+      </details>
+      <details><summary>How do I invite a friend?</summary>
+        <p>Choose Online, then Get a join code. Give the code to your friend so they can join on their own device. When you’re both ready, the countdown starts.</p>
+      </details>
+      <details><summary>What can I play on?</summary>
+        <p>You can build Cutaway for Windows, macOS, Linux, and iOS. On iPhone, play in landscape. The <a href="https://github.com/Bujupah/Cutaway#desktop-releases">build guide</a> covers each platform, including signing the iOS app.</p>
+      </details>
+      <details><summary>Will the game remember my progress?</summary>
+        <p>Solo games and games you host are saved on your device. Come back to the same device and choose Continue from the main menu.</p>
+      </details>
+      <details><summary>Can I take my time?</summary>
+        <p>Choose relaxed mode before you begin for gentler timing. Settings also has larger text, higher contrast, sound captions, and reduced motion.</p>
+      </details>
+    </section>
+  </main>
+  <footer>
+    <a class="brand" href="#top"><img src="art/goose.svg" width="44" height="44" alt="">Cutaway</a>
+    <a href="https://github.com/Bujupah/Cutaway">GitHub</a>
+    <a href="#top">Back to top ↑</a>
+  </footer>
+
+  <dialog id="source" aria-labelledby="get-title">
+    <form method="dialog"><button class="round" aria-label="Close" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></form>
+    <h2 id="get-title">Get Cutaway</h2>
+    <p>Cutaway is available as source code. There’s no ready-to-install release yet.</p>
+    <p>To play on desktop, install Rust, unzip the source, and run <code>cargo run --release</code> from the game folder.</p>
+    <a class="button primary" href="https://github.com/Bujupah/Cutaway/archive/refs/heads/master.zip"><svg aria-hidden="true"><use href="#download"/></svg>Download source ZIP</a>
+    <a class="guide-link" href="https://github.com/Bujupah/Cutaway#desktop-releases">Read the build guide ↗</a>
+  </dialog>
+  <dialog id="instructions" aria-labelledby="how">
+    <form method="dialog"><button class="round" aria-label="Close" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></form>
+    <h2 id="how">How to play</h2>
+    <div class="guide-body">
+      <div>
+        <h3>Pick a mode</h3>
+        <p>Choose <strong>Online</strong> to share a join code with a friend. Solo? Pick <strong>Local</strong> and swap eras with Tab or the hourglass.</p>
+        <h3>Compare clues</h3>
+        <p>Your clue might open a lock in the other room. Trade notes in chat and watch for new ink on the shared blueprint.</p>
+      </div>
+      <div>
+        <div class="switch" role="group" aria-label="Controls">
+          <button aria-pressed="true">Mouse &amp; keys</button>
+          <button aria-pressed="false">Touch</button>
+        </div>
+        <dl>
+          <dt>Use an object</dt><dd>Click</dd>
+          <dt>Second action</dt><dd>Right-click</dd>
+          <dt>Look around</dt><dd>Right-drag</dd>
+          <dt>Zoom</dt><dd>Scroll wheel</dd>
+        </dl>
+        <button class="button primary" id="done">Got it</button>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>
