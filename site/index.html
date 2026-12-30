@@ -96,7 +96,7 @@
         <p>Choose Online, then Get a join code. Give the code to your friend so they can join on their own device. When you’re both ready, the countdown starts.</p>
       </details>
       <details><summary>What can I play on?</summary>
-        <p>You can build Cutaway for Windows, macOS, Linux, and iOS. On iPhone, play in landscape. The <a href="https://github.com/Bujupah/Cutaway#desktop-releases">build guide</a> covers each platform, including signing the iOS app.</p>
+        <p><a href="https://github.com/Bujupah/Cutaway/releases/tag/v0.1.0">Download v0.1.0</a> for Windows, macOS, Linux, Android, or iOS. Phones play in landscape. On iPhone and iPad, you’ll need a Mac with Xcode to sign and install the game.</p>
       </details>
       <details><summary>Will the game remember my progress?</summary>
         <p>Solo games and games you host are saved on your device. Come back to the same device and choose Continue from the main menu.</p>
@@ -112,13 +112,62 @@
     <a href="#top">Back to top ↑</a>
   </footer>
 
-  <dialog id="source" aria-labelledby="get-title">
+  <dialog id="downloads" aria-labelledby="get-title">
     <form method="dialog"><button class="round" aria-label="Close" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></form>
-    <h2 id="get-title">Get Cutaway</h2>
-    <p>Cutaway is available as source code. There’s no ready-to-install release yet.</p>
-    <p>To play on desktop, install Rust, unzip the source, and run <code>cargo run --release</code> from the game folder.</p>
-    <a class="button primary" href="https://github.com/Bujupah/Cutaway/archive/refs/heads/master.zip"><svg aria-hidden="true"><use href="#download"/></svg>Download source ZIP</a>
-    <a class="guide-link" href="https://github.com/Bujupah/Cutaway#desktop-releases">Read the build guide ↗</a>
+    <h2 id="get-title"><img src="art/goose.svg" width="48" height="48" alt="">Get Cutaway</h2>
+    <div class="builds">
+      <section>
+        <h3>Desktop</h3>
+        <div class="build">
+          <a href="https://github.com/Bujupah/Cutaway/releases/download/v0.1.0/Cutaway-0.1.0-Windows-x64.zip">
+            <svg aria-hidden="true"><use href="#download"/></svg>
+            <span>Windows<small>x64 · ZIP</small></span>
+          </a>
+        </div>
+        <div class="build">
+          <a href="https://github.com/Bujupah/Cutaway/releases/download/v0.1.0/Cutaway-0.1.0-macOS-universal.zip">
+            <svg aria-hidden="true"><use href="#download"/></svg>
+            <span>macOS<small>Apple silicon &amp; Intel</small></span>
+          </a>
+          <button aria-haspopup="dialog" aria-controls="mac-help" aria-label="How to open Cutaway on macOS" title="Unnotarized app. See how to open it on your Mac.">?</button>
+        </div>
+        <div class="build">
+          <a href="https://github.com/Bujupah/Cutaway/releases/download/v0.1.0/Cutaway-0.1.0-Linux-x86_64.tar.gz">
+            <svg aria-hidden="true"><use href="#download"/></svg>
+            <span>Linux<small>x86-64 · tar.gz</small></span>
+          </a>
+        </div>
+      </section>
+      <section>
+        <h3>Phone &amp; tablet</h3>
+        <div class="build">
+          <a href="https://github.com/Bujupah/Cutaway/releases/download/v0.1.0/Cutaway-0.1.0-Android-arm64-debug.apk">
+            <svg aria-hidden="true"><use href="#download"/></svg>
+            <span>Android<small>9+ · ARM64 · Test APK</small></span>
+          </a>
+        </div>
+        <div class="build">
+          <a href="https://github.com/Bujupah/Cutaway/releases/download/v0.1.0/Cutaway-0.1.0-iOS-Xcode.zip">
+            <svg aria-hidden="true"><use href="#download"/></svg>
+            <span>iOS &amp; iPadOS<small>16+ · Needs Mac &amp; Xcode</small></span>
+          </a>
+          <button aria-haspopup="dialog" aria-controls="ios-help" aria-label="How to install on iPhone or iPad" title="Use a Mac with Xcode to sign and install. Trust your own developer profile if prompted.">?</button>
+        </div>
+        <a class="notes" href="https://github.com/Bujupah/Cutaway/releases/tag/v0.1.0">v0.1.0 prerelease notes ↗</a>
+      </section>
+    </div>
+  </dialog>
+  <dialog id="mac-help" class="install" aria-labelledby="mac-title">
+    <h2 id="mac-title">Opening on Mac</h2>
+    <p>Unzip Cutaway, move it to Applications and open it. This prerelease is ad hoc signed and hasn’t been notarized by Apple.</p>
+    <p>If macOS can’t verify the developer, first check that you trust the download. Then go to <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>. <a href="https://support.apple.com/en-us/102445">Apple’s guide ↗</a></p>
+    <form method="dialog"><button class="button primary" autofocus>Back to downloads</button></form>
+  </dialog>
+  <dialog id="ios-help" class="install" aria-labelledby="ios-title">
+    <h2 id="ios-title">Your iOS setup</h2>
+    <p>On a Mac, unzip the kit and open <strong>START HERE.txt</strong>. The game is already built. Connect your iPhone or iPad and use Xcode to sign and install it with your Apple Account.</p>
+    <p>Enable Developer Mode if asked. If you see “Untrusted Developer”, go to <strong>Settings → General → VPN &amp; Device Management</strong> and trust only your own developer profile.</p>
+    <form method="dialog"><button class="button primary" autofocus>Back to downloads</button></form>
   </dialog>
   <dialog id="instructions" aria-labelledby="how">
     <form method="dialog"><button class="round" aria-label="Close" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></form>

@@ -21,11 +21,15 @@ document.addEventListener('keydown', event => {
 });
 
 const guide = document.querySelector('#instructions');
-const source = document.querySelector('#source');
-document.querySelector('#get').addEventListener('click', () => source.showModal());
+const downloads = document.querySelector('#downloads');
+document.querySelector('#get').addEventListener('click', () => downloads.showModal());
 document.querySelector('#guide').addEventListener('click', () => guide.showModal());
 document.querySelector('#done').addEventListener('click', () => guide.close());
-for (const dialog of [source, guide]) {
+for (const button of downloads.querySelectorAll('[aria-controls]')) {
+  const help = document.getElementById(button.getAttribute('aria-controls'));
+  button.addEventListener('click', () => help.showModal());
+}
+for (const dialog of document.querySelectorAll('dialog')) {
   dialog.addEventListener('click', event => {
     if (event.target !== dialog) return;
     const bounds = dialog.getBoundingClientRect();

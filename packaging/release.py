@@ -1,4 +1,4 @@
-"""Build Cutaway desktop releases. See README.md for platform prerequisites."""
+"""Build Cutaway desktop releases. See docs/DEVELOP.md for platform prerequisites."""
 import argparse
 import hashlib
 import os
@@ -114,7 +114,7 @@ def linux():
             "Extract the whole folder. Run ./Cutaway from this folder.\n"
             "Keep assets beside the executable. Cutaway.png is the launcher icon.\n"
             "Use the keyboard and mouse or connect a gamepad.\n\n"
-            + Path("README.md").read_text().split("## Controls\n", 1)[1].split("## Development", 1)[0])
+            + Path("README.md").read_text().split("## Controls\n", 1)[1].split("\n## ", 1)[0])
         def clean(member):
             member.uid = member.gid = 0
             member.uname = member.gname = "root"
