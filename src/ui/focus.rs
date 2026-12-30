@@ -3,7 +3,7 @@
 //! Arrows, d-pad and stick move between `Btn`s (and text fields) by screen position inside the topmost `FocusScope`.
 //! Without a visible `FocusScope`, directions and Confirm are left to the 3D world.
 use super::theme::Look;
-use crate::{bridge::input::{Act, Controls}, core::Flow};
+use crate::{bridge::input::{Act, Controls}, core::{Flow, OverlayStack}};
 use bevy::{input_focus::{FocusCause, InputFocus}, picking::hover::Hovered, prelude::*, text::EditableText, ui::ComputedStackIndex, ui_widgets::{ScrollArea, ScrollIntoView}};
 /// Any clickable UI element.
 #[derive(Component, Default, Clone, Debug)] #[require(Hovered)] pub struct Btn { pub disabled: bool, /// drawn as selected
@@ -25,9 +25,12 @@ use bevy::{input_focus::{FocusCause, InputFocus}, picking::hover::Hovered, prelu
 /// True while a text field has the keyboard. `Controls` is emptied then; anything reading raw keys must check this.
 #[derive(Resource, Default)] pub struct Typing(pub bool);
 
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Navigate;
+
 pub fn plugin(app: &mut App) {
     app.add_message::<Pressed>().init_resource::<Focus>().init_resource::<FocusVisible>().init_resource::<Typing>().add_observer(click).add_observer(hide_ring)
-        .add_systems(Update, ((typing, navigate).chain().before(Flow::Input), (scrollable, ring).after(Flow::React)));
+        .add_systems(Update, ((typing, navigate.in_set(Navigate)).chain().before(Flow::Input), (scrollable, ring).after(Flow::React)));
 }
 fn click(ev: On<PointerClick>, touches: Res<Touches>, q: Query<&Btn>, mut focus: ResMut<Focus>, mut out: MessageWriter<Pressed>) {
     // Releasing a scroll over the button where it began isn't a tap.
@@ -66,7 +69,7 @@ fn step(from: Rect, dir: Vec2, all: &[(Entity, Rect)]) -> Option<Entity> {
 
 #[derive(Default)] struct Nav { scope: Option<Entity>, last: Rect, past: Vec<(Entity, Entity)>, hold: f32 }
 type Spot<'a> = (Entity, Option<&'a Btn>, &'a ComputedNode, &'a UiGlobalTransform, &'a InheritedVisibility, Has<FocusFirst>, Has<FocusLast>);
-fn navigate(time: Res<Time<Real>>, mut c: ResMut<Controls>, mut focus: ResMut<Focus>, mut vis: ResMut<FocusVisible>, mut input: ResMut<InputFocus>, mut out: MessageWriter<Pressed>, mut commands: Commands, mut nav: Local<Nav>,
+fn navigate(time: Res<Time<Real>>, mut c: ResMut<Controls>, mut focus: ResMut<Focus>, mut vis: ResMut<FocusVisible>, mut input: ResMut<InputFocus>, mut out: MessageWriter<Pressed>, mut commands: Commands, mut nav: Local<Nav>, mut stack: ResMut<OverlayStack>,
     scopes: Query<(Entity, &ComputedNode, &InheritedVisibility, Option<&ComputedStackIndex>), With<FocusScope>>, zs: Query<&GlobalZIndex>, parents: Query<&ChildOf>, q: Query<Spot, Or<(With<Btn>, With<EditableText>)>>, fields: Query<(), With<EditableText>>, grab: Query<(), With<GrabX>>) {
     let z = |e: Entity| std::iter::once(e).chain(parents.iter_ancestors(e)).find_map(|a| zs.get(a).ok()).map_or(0, |z| z.0);
     let Some(scope) = scopes.iter().filter(|s| s.2.get()).max_by_key(|s| (z(s.0), s.3.map_or(0, |i| i.0), s.0)).filter(|s| s.1.size.x > 0.0) .map(|s| s.0) else {
@@ -74,15 +77,23 @@ fn navigate(time: Res<Time<Real>>, mut c: ResMut<Controls>, mut focus: ResMut<Fo
         return;
     };
     let inside = |e: Entity| e == scope || parents.iter_ancestors(e).any(|a| a == scope);
-    let mut spots: Vec<_> = q.iter().filter(|s| s.2.size.x > 0.0 && s.4.get() && s.1.is_none_or(|b| !b.disabled) && inside(s.0)).map(|s| (s.0, Rect::from_center_size(s.3.translation, s.2.size), s.5, s.6)).collect();
+    let mut spots: Vec<_> = q.iter().filter(|s| s.2.size.x > 0.0 && s.4.get() && s.1.is_none_or(|b| !b.disabled) && inside(s.0)
+        && !(s.1.is_none() && parents.get(s.0).is_ok_and(|p| q.get(p.parent()).is_ok_and(|parent| parent.1.is_some())))).map(|s| (s.0, Rect::from_center_size(s.3.translation, s.2.size), s.5, s.6)).collect();
     if spots.is_empty() { return; }
     spots.sort_by(|a, b| (a.3, !a.2, (a.1.min.y / 12.0) as i32).cmp(&(b.3, !b.2, (b.1.min.y / 12.0) as i32)).then(a.1.min.x.total_cmp(&b.1.min.x)));
     let all: Vec<(Entity, Rect)> = spots.iter().map(|s| (s.0, s.1)).collect();
-    if let Some(f) = input.get().filter(|f| fields.contains(*f) && inside(*f)) { focus.0 = Some(f); }
+    if let Some(i) = stack.restore {
+        if let Some(&(e, _)) = all.get(i.min(all.len().saturating_sub(1))) {
+            focus.0 = Some(e);
+            stack.restore = None;
+        }
+    }
+    if let Some(f) = input.get().filter(|f| fields.contains(*f) && inside(*f)) {
+        focus.0 = std::iter::once(f).chain(parents.iter_ancestors(f)).find(|e| all.iter().any(|a| a.0 == *e));
+    }
 
     // Keep focus alive: same entity, else what this scope had before, else the nearest to where focus was.
-    let known = focus.0.filter(|f| inside(*f)).and_then(|f| q.get(f).ok());
-    if known.is_some_and(|k| k.2.size.x <= 0.0) { return; }
+    let known = focus.0.filter(|f| all.iter().any(|a| a.0 == *f)).and_then(|f| q.get(f).ok());
     let fresh = nav.scope != Some(scope);
     nav.scope = Some(scope);
     nav.past.retain(|p| scopes.contains(p.0));
@@ -90,7 +101,7 @@ fn navigate(time: Res<Time<Real>>, mut c: ResMut<Controls>, mut focus: ResMut<Fo
     if known.is_none() {
         let back = nav.past.iter().find(|p| p.0 == scope).map(|p| p.1).filter(|e| all.iter().any(|a| a.0 == *e));
         let near = || all.iter().min_by(|a, b| a.1.center().distance(nav.last.center()).total_cmp(&b.1.center().distance(nav.last.center()))).map(|a| a.0);
-        let pick = if !vis.0 { None } else if fresh { back.or(Some(all[0].0)) } else { near() };
+        let pick = if fresh { back.or(Some(all[0].0)) } else { near() };
         if focus.0 != pick { focus.0 = pick; moved = pick.is_some(); }
     }
 
@@ -125,7 +136,8 @@ fn navigate(time: Res<Time<Real>>, mut c: ResMut<Controls>, mut focus: ResMut<Fo
     if let Ok(s) = q.get(f) { nav.last = Rect::from_center_size(s.3.translation, s.2.size); }
     nav.past.retain(|p| p.0 != scope);
     nav.past.push((scope, f));
-    if moved {
+    stack.remember_focus(all.iter().position(|a| a.0 == f));
+    if moved && vis.0 {
         commands.trigger(ScrollIntoView { entity: f });
         if fields.contains(f) { input.set(f, FocusCause::Navigated); } else if input.get().is_some_and(|i| fields.contains(i)) { input.clear(); }
     }

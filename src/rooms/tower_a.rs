@@ -330,6 +330,7 @@ fn chess(k: &mut Kit) {
         for kd in [Glyph::Rook, Glyph::Bishop, Glyph::Knight] { for black in [true, false] {
             let set = move |g: &Game| if black { kind(&g.tower.black, kd) } else { kind(&g.tower.white, kd) };
             let e = k.group(at(0));
+            k.commands.entity(e).insert(BoardPiece);
             k.anim(e, Anim::Move(vec3(SQ, 0.0, 0.0)), move |g| (set(g) % 5) as f32);
             k.anim(e, Anim::Move(vec3(0.0, 0.0, -SQ)), move |g| (set(g) / 5) as f32);
             if black { k.anim(e, Anim::Move(vec3(0.0, 0.16, 0.0)), move |g| (g.tower.selected[0] == Some(set(g))) as u8 as f32); }

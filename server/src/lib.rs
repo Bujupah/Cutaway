@@ -89,9 +89,9 @@ async fn player(s: &Server, socket: WebSocket) {
             tokens -= if matches!(m, ToServer::Intent(_) | ToServer::Idle) { 1.0 } else { 5.0 };
             let done = match m {
                 ToServer::Hello { .. } | ToServer::Idle => Ok(()),
-                ToServer::Create { game, era } => match &out { Some(o) => s.rooms().create(*game, era, conn, o.clone()), None => Ok(()) },
-                ToServer::Join { code } => match &out { Some(o) => s.rooms().join(&code, conn, o.clone()), None => Ok(()) },
-                ToServer::Rejoin { seat, game } => match &out { Some(o) => s.rooms().rejoin(seat, game.map(|g| *g), conn, o.clone()), None => Ok(()) },
+                ToServer::Create { game, name, era } => match &out { Some(o) => s.rooms().create(*game, name, era, conn, o.clone()), None => Ok(()) },
+                ToServer::Join { code, name } => match &out { Some(o) => s.rooms().join(&code, name, conn, o.clone()), None => Ok(()) },
+                ToServer::Rejoin { seat, game, name } => match &out { Some(o) => s.rooms().rejoin(seat, game.map(|g| *g), name, conn, o.clone()), None => Ok(()) },
                 m => s.rooms().act(conn, m),
             };
             match done {

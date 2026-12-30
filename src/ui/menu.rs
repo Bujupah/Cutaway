@@ -1,8 +1,8 @@
 //! Main menu, pause menu and the save file. (Owner: menu agent.)
 //! Pages rebuild from scratch whenever what they show changes; pressed buttons carry a `Do` that says what happens.
 use super::{focus::{Btn, Focus, FocusScope, Pressed}, settings_menu::{Flag, MUTED, key_name, toggle}, theme::{self, BRASS, INK, PAPER, TEAL, text}};
-use crate::{bridge::{camera::{CamRig, MainCam}, input::{Act, Controls, key_for}}, core::*, face::GlyphIcons, kit::RoomRoot, net::{DEFAULT_PORT, NetCmd, NetStatus}, online::{Online, RoomCmd}, platform::TOUCH, rooms::{ShowBoth, room_origin}, settings::Settings, shot::Shot, sim::{Chapter, Era, Game, Glyph, wire::parse_code}};
-use bevy::{asset::RenderAssetUsages, input_focus::{FocusCause, InputFocus}, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat}, settings::SaveSettingsDeferred,
+use crate::{bridge::{camera::{CamRig, MainCam}, input::{Act, Controls, key_for}}, core::*, face::GlyphIcons, kit::RoomRoot, net::{DEFAULT_PORT, NetCmd, NetStatus}, online::{Online, RoomCmd}, platform::TOUCH, rooms::{ShowBoth, room_origin}, settings::{self, Settings}, shot::Shot, sim::{Chapter, Era, Game, Glyph, wire::{Lobby, parse_code}}};
+use bevy::{asset::RenderAssetUsages, input_focus::{FocusCause, InputFocus}, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat}, settings::{SaveSettingsDeferred, SaveSettingsSync},
     text::{EditableText, EditableTextFilter, TextCursorStyle, TextEdit}, ui_widgets::{ScrollArea, ScrollIntoView, TextInput}};
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_arch = "wasm32"))]
@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 /// Play the opening cinematic for new games.
 const INTRO: bool = true;
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)] enum Page { #[default] Main, Solo, Host, Lobby, Join }
-#[derive(Clone, Copy, Debug, PartialEq)] enum Field { Seed, Address }
+#[derive(Clone, Copy, Debug, PartialEq, Default)] enum Page { Name, #[default] Main, Local, Online, Lobby }
+#[derive(Clone, Copy, Debug, PartialEq)] enum Field { Name, Seed, Address }
 /// What a button does.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
-enum Do { Continue, Page(Page), Open(Show), Role(Era), Begin, OpenRoom, OpenDoors, Enter, Edit(Field), Join, Cancel, Resume, Leave, Quit }
+enum Do { Continue, Page(Page), Open(Show), Begin, OpenRoom, OpenDoors, Enter, Ready, Edit(Field), Join, Name, Cancel, Resume, Leave, Quit }
 #[derive(Clone, Copy, Debug, PartialEq)] enum Show { Settings, Credits, Journal }
 
 #[derive(Component)] struct MenuRoot;
@@ -34,6 +34,8 @@ struct Menu {
     era: Era1,
     seed: String,
     address: String,
+    /// Draft of the name being typed.
+    name: String,
     save: Option<Save>,
     /// Game waiting in the lobby, and whether it is a continued one.
     lobby: Option<(Game, bool)>,
@@ -55,11 +57,11 @@ pub fn plugin(app: &mut App) {
     #[cfg(target_os = "ios")]
     app.add_systems(Last, save_on_suspend);
     // For screenshots of the other pages.
-    let page = if cfg!(debug_assertions) { match std::env::var("CUTAWAY_PAGE").as_deref() { Ok("solo") => Page::Solo, Ok("host") => Page::Host, Ok("lobby") => Page::Lobby, Ok("join") => Page::Join, _ => Page::Main } } else { Page::Main };
+    let page = if cfg!(debug_assertions) { match std::env::var("CUTAWAY_PAGE").as_deref() { Ok("local") | Ok("solo") => Page::Local, Ok("online") | Ok("host") | Ok("join") => Page::Online, Ok("lobby") => Page::Lobby, Ok("name") => Page::Name, _ => Page::Main } } else { Page::Main };
     app.insert_resource(Menu { page, ..default() }).init_resource::<Backdrop>()
         .add_systems(Startup, make_title).add_systems(PostStartup, ui_camera)
         .add_systems(OnEnter(AppState::Menu), enter).add_systems(OnExit(AppState::Menu), leave)
-        .add_systems(Update, (fields, press, back_key, pause_key, menu_ui, pause_ui, placeholders, follow_focus).chain().in_set(Flow::Net))
+        .add_systems(Update, (fields, press, back_key, pause_key, sync_lobby, menu_ui, pause_ui, profile, placeholders, follow_focus).chain().in_set(Flow::Net))
         .add_systems(Update, backdrop.run_if(in_state(AppState::Menu)).before(Flow::React).after(Flow::Apply))
         .add_systems(Update, autosave.in_set(Flow::React))
         .add_systems(Last, save_on_exit);
@@ -69,15 +71,17 @@ fn ui_camera(mut commands: Commands, q: Query<Entity, (With<MainCam>, Without<Is
 
 // ---------------------------------------------------------------- behind the menu
 
-fn enter(mut m: ResMut<Menu>, mut ov: ResMut<Overlay>, mut s: ResMut<Session>, set: Res<Settings>, shot: Option<Res<Shot>>, mut first: Local<bool>) {
-    *ov = Overlay::None;
+fn enter(mut m: ResMut<Menu>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, mut s: ResMut<Session>, set: Res<Settings>, shot: Option<Res<Shot>>, mut first: Local<bool>) {
+    stack.clear(&mut ov);
     s.mode = Mode::Solo;
-    if *first { m.page = Page::Main; }
+    if *first { m.page = if settings::named(&set) { Page::Main } else { Page::Name }; }
     *first = true;
+    if !settings::named(&set) { m.page = Page::Name; }
+    if cfg!(debug_assertions) && std::env::var("CUTAWAY_PAGE").as_deref() == Ok("lobby") { m.page = Page::Lobby; m.room = std::env::var_os("CUTAWAY_LOBBY").is_some(); if m.room { m.seed = "12".into(); } }
     m.save = if shot.is_some() { None } else { load_save() };
     if let Some(sv) = &m.save { m.era = Era1(sv.era); }
-    (m.address, m.lobby, m.last, m.typing) = (set.last_address.clone(), None, None, false);
-    m.seed.clear();
+    (m.address, m.name, m.lobby, m.last, m.typing) = (set.last_address.clone(), set.username.clone(), None, None, false);
+    if !m.room { m.seed.clear(); }
     m.built.clear();
 }
 fn leave(mut commands: Commands, q: Query<Entity, With<MenuRoot>>, mut rig: ResMut<CamRig>, mut both: ResMut<ShowBoth>, mut b: ResMut<Backdrop>, mut rooms: Query<(&RoomRoot, &mut Transform)>, mut input: ResMut<InputFocus>) {
@@ -87,77 +91,126 @@ fn leave(mut commands: Commands, q: Query<Entity, With<MenuRoot>>, mut rig: ResM
     for (r, mut t) in &mut rooms { *t = Transform::from_translation(room_origin(r.0)); }
 }
 /// Both dioramas float side by side, swaying gently. The menu sits in the gap between them.
-fn backdrop(time: Res<Time>, set: Res<Settings>, mut b: ResMut<Backdrop>, mut rig: ResMut<CamRig>, mut both: ResMut<ShowBoth>, mut rooms: Query<(&RoomRoot, &mut Transform)>, cam: Query<&Camera, With<MainCam>>) {
+fn mode_width(layout: &theme::Layout) -> f32 { if layout.short { 17. } else { 21. } }
+fn backdrop(layout: Res<theme::Layout>, scale: Res<UiScale>, rem: Res<RemSize>, time: Res<Time>, set: Res<Settings>, mut b: ResMut<Backdrop>, mut rig: ResMut<CamRig>, mut both: ResMut<ShowBoth>, mut rooms: Query<(&RoomRoot, &mut Transform)>, cam: Query<&Camera, With<MainCam>>) {
     if b.0.is_none() { b.0 = Some(both.0); }
     if !both.0 { both.0 = true; }
     let t = if set.reduce_motion { 0.0 } else { time.elapsed_secs_wrapped() };
-    let aspect = cam.iter().find_map(|c| c.logical_viewport_size()).map_or(1.6, |v| v.x / v.y.max(1.0));
+    let size = cam.iter().find_map(Camera::logical_viewport_size).unwrap_or(vec2(1280., 800.));
+    let aspect = size.x / size.y.max(1.);
     let d = CamRig::default();
-    *rig = CamRig { target: Vec3::Y * 2.6, yaw: d.yaw + 0.035 * (t * 0.23).sin(), pitch: 0.55 + 0.03 * (t * 0.31).sin(), height: (43.0 / aspect).max(24.0), cinematic: true };
+    // Fit a pair of 16-unit-wide rooms around the central mode selector.
+    let center = mode_width(&layout) * rem.0 * scale.0;
+    let share = (center / size.x.max(1.)).min(0.62);
+    let span = (36.0 / (1.0 - share)).max(23. * aspect);
+    let margin = (span - 18.) / (2. * room_origin(Era::Curator).length());
+    *rig = CamRig { target: Vec3::Y * 2.6, yaw: d.yaw + 0.035 * (t * 0.23).sin(), pitch: 0.55 + 0.03 * (t * 0.31).sin(), height: span / aspect.max(0.1), cinematic: true };
     for (r, mut tr) in &mut rooms {
         let p = t * 0.42 + r.0.idx() as f32 * 2.1;
-        *tr = Transform::from_translation(room_origin(r.0) + Vec3::Y * (0.35 * p.sin())).with_rotation(Quat::from_rotation_y(0.10 * (p * 0.7).sin()));
+        *tr = Transform::from_translation(room_origin(r.0) * margin + Vec3::Y * (0.35 * p.sin())).with_rotation(Quat::from_rotation_y(0.10 * (p * 0.7).sin()));
     }
 }
 
 // ---------------------------------------------------------------- pages
 
-fn menu_ui(compact: Res<theme::Compact>, mut commands: Commands, state: Res<State<AppState>>, ov: Res<Overlay>, set: Res<Settings>, status: Res<NetStatus>, online: Res<Online>, title: Res<Title>, icons: Res<GlyphIcons>, q: Query<Entity, With<MenuRoot>>, mut m: ResMut<Menu>, mut focus: ResMut<Focus>) {
+fn menu_ui(compact: Res<theme::Layout>, mut commands: Commands, state: Res<State<AppState>>, ov: Res<Overlay>, set: Res<Settings>, status: Res<NetStatus>, online: Res<Online>, title: Res<Title>, icons: Res<GlyphIcons>, q: Query<Entity, With<MenuRoot>>, mut m: ResMut<Menu>, mut focus: ResMut<Focus>) {
     if *state.get() != AppState::Menu || *ov != Overlay::None {
         for e in &q { commands.entity(e).despawn(); }
         if !m.built.is_empty() { m.built.clear(); }
         return;
     }
+    if !settings::named(&set) && m.page != Page::Name { m.page = Page::Name; }
     let in_room = online.waiting_for_host();
     let waking = online.waking();
-    let big = set.text_scale > 1.3 || compact.0;
-    let key = format!("{:?} {:?} {:?} {big} {waking} {in_room}", m.page, m.era, *status);
+    let layout = *compact;
+    let key = format!("{:?} {:?} {:?} {:?} {layout:?} {waking} {in_room} {} {}", m.page, m.era, *status, online.lobby, set.username, set.relaxed);
     if key == m.built { return; }
     for e in &q { commands.entity(e).despawn(); }
-    let mut ui = Page_ { m: &m, set: &set, status: &status, icons: &icons, big, waking, in_room, first: None, again: None };
+    let mut ui = Page_ { m: &m, set: &set, status: &status, lobby: online.lobby.as_ref(), icons: &icons, layout, waking, in_room, first: None, primary: None, again: None };
+    let home = m.page == Page::Main;
     let fade = |a: f32| INK.with_alpha(a);
-    commands.spawn((MenuRoot, FocusScope, Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, padding: UiRect::axes(rem(1), vh(2)), row_gap: rem(0.5), ..default() },
-        BackgroundGradient::from(LinearGradient::to_bottom(vec![ColorStop::percent(fade(0.88), 0), ColorStop::percent(fade(0.30), 34), ColorStop::percent(fade(0.12), 60), ColorStop::percent(fade(0.85), 100)])))).with_children(|p| {
-        p.spawn((ImageNode::new(title.0.clone()), Node { width: vw(if big { 40.0 } else { 58.0 }), aspect_ratio: Some(TITLE_SIZE.0 as f32 / TITLE_SIZE.1 as f32), flex_shrink: 0.0, ..default() }));
-        if !big || m.page == Page::Main { p.spawn((text("Two Eras. One Brain Cell.", 1.15, PAPER), TextShadow { offset: Vec2::splat(2.0), color: INK }, Node { flex_shrink: 0.0, margin: UiRect::top(vh(-1)), ..default() })); }
-        p.spawn(Node { flex_grow: 1.0, flex_shrink: 1.0, flex_basis: px(0), min_height: px(0), width: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() }).with_children(|p| {
-            let width = if big { rem(29) } else if m.page == Page::Main { rem(17) } else { rem(27) };
-            p.spawn((Body, ScrollArea, Node { width, max_width: percent(100), max_height: percent(100), flex_direction: FlexDirection::Column, row_gap: rem(0.5), padding: UiRect::all(rem(0.9)), border: px(2).all(), border_radius: BorderRadius::all(rem(1.1)), overflow: Overflow::scroll_y(), ..default() },
-                BorderColor::all(BRASS.with_alpha(0.35)), BackgroundColor(fade(if set.high_contrast { 1.0 } else { 0.80 })))).with_children(|p| match m.page { Page::Main => ui.main(p), Page::Solo => ui.solo(p), Page::Host => ui.host(p), Page::Lobby => ui.lobby(p), Page::Join => ui.join(p) });
-        });
-        // Accessible before the first sound plays.
-        p.spawn(Node { width: percent(100), flex_shrink: 0.0, flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Center, justify_content: JustifyContent::Center, column_gap: rem(0.6), row_gap: rem(0.3), ..default() }).with_children(|p| {
-            for (f, label) in [(Flag::Subtitles, "Subtitles"), (Flag::Captions, "Sound captions")] {
-                p.spawn((text(label, 0.8, PAPER), Node { margin: UiRect::left(rem(0.8)), ..default() }));
-                toggle(p, f, &set, false);
+    commands.spawn((MenuRoot, FocusScope, super::safe_area::SafePad { extra: 10.0 }, Node {
+        position_type: PositionType::Absolute, width: percent(100), height: percent(100),
+        flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(8), ..default()
+    }, BackgroundGradient::from(LinearGradient::to_bottom(vec![
+        ColorStop::percent(fade(0.96), 0), ColorStop::percent(fade(0.35), 35),
+        ColorStop::percent(fade(0.22), 60), ColorStop::percent(fade(0.96), 100)
+    ])))).with_children(|p| {
+        if !layout.short || (home && !layout.narrow) {
+            p.spawn((ImageNode::new(title.0.clone()), Node {
+                width: percent(if layout.narrow { 90. } else if layout.short { 39. } else { 55. }),
+                max_width: vh(if layout.short { 88 } else { 96 }),
+                aspect_ratio: Some(TITLE_SIZE.0 as f32 / TITLE_SIZE.1 as f32), flex_shrink: 0.0, ..default()
+            }));
+            if !layout.short {
+                p.spawn((text("Two Eras. One Brain Cell.", 1.05, PAPER), TextLayout::justify(Justify::Center),
+                    TextShadow { offset: Vec2::splat(2.0), color: INK }, Node { flex_shrink: 0.0, ..default() }));
             }
+        }
+        let width = match m.page {
+            Page::Main => mode_width(&layout), Page::Name => 24., Page::Local => 30., Page::Online | Page::Lobby => 38.,
+        };
+        p.spawn(Node { flex_grow: 1.0, flex_basis: px(0), min_height: px(0), width: percent(100),
+            align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() }).with_children(|p| {
+            p.spawn((Body, ScrollArea, theme::Thumbed::default(), Node {
+                width: rem(width), max_width: percent(100), max_height: percent(100), min_height: px(0),
+                flex_direction: FlexDirection::Column, row_gap: px(if layout.short { 7 } else { 12 }),
+                padding: UiRect::all(px(if home { 7 } else if layout.short { 16 } else { 24 })),
+                border: px(if home { 0 } else { 2 }).all(),
+                border_radius: BorderRadius::all(px(20)), overflow: Overflow::scroll_y(), ..default()
+            }, BorderColor::all(BRASS), BorderGradient(vec![theme::brass()]),
+                BackgroundColor(if home { Color::NONE } else if set.high_contrast { Color::BLACK } else { fade(0.96) }),
+                BoxShadow(if home { vec![] } else { vec![theme::shadow(Color::BLACK.with_alpha(0.45), 9., -2., 24.)] })
+            )).with_children(|p| match m.page {
+                Page::Name => ui.name(p), Page::Main => ui.main(p), Page::Local => ui.local(p),
+                Page::Online => ui.online(p), Page::Lobby => ui.lobby(p),
+            });
         });
+        if home {
+            p.spawn(Node { column_gap: px(10), flex_shrink: 0., padding: UiRect::bottom(px(5)),
+                align_items: AlignItems::Center, ..default() }).with_children(|p| {
+                for (image, tip, act) in [
+                    (icons.1.profile.clone(), format!("Profile / {}", settings::display_name(&set)), Do::Page(Page::Name)),
+                    (icons.get(Glyph::Gear), "Settings".into(), Do::Open(Show::Settings)),
+                    (icons.get(Glyph::Book), "Credits".into(), Do::Open(Show::Credits)),
+                    #[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
+                    (icons.1.power.clone(), "Quit".into(), Do::Quit),
+                ] {
+                    let button = p.spawn((theme::tool(image, tip), act));
+                    if m.last == Some(act) { ui.again = Some(button.id()); }
+                }
+            });
+        }
     });
     focus.0 = ui.again.or(ui.first);
     m.built = key;
 }
 
 /// Everything a page needs while it is being built.
-struct Page_<'a> { m: &'a Menu, set: &'a Settings, status: &'a NetStatus, icons: &'a GlyphIcons, big: bool, waking: bool, in_room: bool, first: Option<Entity>, again: Option<Entity> }
+struct Page_<'a> { m: &'a Menu, set: &'a Settings, status: &'a NetStatus, lobby: Option<&'a Lobby>, icons: &'a GlyphIcons, layout: theme::Layout, waking: bool, in_room: bool, first: Option<Entity>, primary: Option<Entity>, again: Option<Entity> }
 type P<'a, 'b> = &'a mut ChildSpawnerCommands<'b>;
 impl Page_<'_> {
-    /// Full-width button.
     fn button(&mut self, p: P, label: &str, act: Do) -> Entity {
+        let primary = matches!(act, Do::Continue | Do::Name | Do::Join | Do::Begin | Do::Ready | Do::Enter);
         let mut b = p.spawn((theme::button(label), act));
-        b.entry::<Node>().and_modify(|mut n| { n.width = percent(100); n.flex_shrink = 0.0; });
+        b.entry::<Node>().and_modify(|mut n| {
+            n.width = percent(100);
+            n.padding = UiRect::axes(px(6), px(6));
+        });
+        if primary { self.primary = Some(b.id()); b.entry::<Btn>().and_modify(|mut b| b.on = true); }
         let e = b.id();
         self.first.get_or_insert(e);
         if self.m.last == Some(act) { self.again = Some(e); }
         e
     }
-    /// Two entries side by side once the text is so large that one column would not fit.
-    fn pair(&mut self, p: P, entries: &[(&str, Do)]) {
-        if !self.big { for (l, d) in entries { self.button(p, l, *d); } return; }
-        p.spawn(Node { display: Display::Grid, grid_template_columns: RepeatedGridTrack::flex(2, 1.0), column_gap: rem(0.5), row_gap: rem(0.5), flex_shrink: 0.0, ..default() }).with_children(|p| for (l, d) in entries { self.button(p, l, *d); });
+    fn actions(&mut self, p: P, actions: &[(&str, Do)]) {
+        p.spawn(theme::grid(if self.layout.tight { 1 } else { actions.len() as u16 }, 9.)).with_children(|p| {
+            for &(label, act) in actions { self.button(p, label, act); }
+        });
     }
     /// Something to read out over the phone.
     fn big(&self, p: P, what: String) {
-        p.spawn((Node { justify_content: JustifyContent::Center, padding: UiRect::axes(rem(0.5), rem(0.6)), border: px(2).all(), border_radius: BorderRadius::all(rem(0.5)), flex_shrink: 0.0, ..default() }, BorderColor::all(PAPER.with_alpha(0.5)), BackgroundColor(PAPER))).with_children(|p| { p.spawn(text(what, 1.4, INK)); });
+        p.spawn((Node { justify_content: JustifyContent::Center, padding: UiRect::axes(rem(0.5), rem(0.6)), border: px(2).all(), border_radius: BorderRadius::all(rem(0.5)), flex_shrink: 0.0, ..default() }, BorderColor::all(PAPER.with_alpha(0.5)), BackgroundColor(PAPER))).with_children(|p| { p.spawn(text(what, if self.layout.compact { 1.12 } else { 1.35 }, INK)); });
     }
     fn heading(&self, p: P, title: &str, hint: String) {
         p.spawn((text(title, 1.3, BRASS), Node { flex_shrink: 0.0, ..default() }));
@@ -171,28 +224,15 @@ impl Page_<'_> {
             p.spawn((text(s, 0.8, PAPER), Node { flex_shrink: 1.0, flex_grow: 1.0, flex_basis: px(0), ..default() }));
         });
     }
-    fn era_choice(&mut self, p: P) {
-        p.spawn(Node { column_gap: rem(0.5), flex_shrink: 0.0, ..default() }).with_children(|p| for (e, color) in [(Era::Curator, BRASS), (Era::Archivist, TEAL.lighter(0.25))] {
-            let on = self.m.era.0 == e;
-            let mut b = p.spawn((theme::button(""), Do::Role(e)));
-            b.entry::<Btn>().and_modify(move |mut b| b.on = on);
-            b.entry::<Node>().and_modify(|mut n| { n.flex_grow = 1.0; n.flex_basis = px(0); n.flex_direction = FlexDirection::Column; });
-            b.despawn_children().with_children(|p| {
-                p.spawn((text(e.year(), 1.5, color), Pickable::IGNORE));
-                p.spawn((text(e.title(), 0.85, PAPER), Pickable::IGNORE));
-                p.spawn((Node { column_gap: rem(0.3), height: rem(1), align_items: AlignItems::Center, ..default() }, Pickable::IGNORE)).with_children(|p| if on { p.spawn(theme::icon(self.icons.get(Glyph::Check), 0.9, PAPER)); p.spawn(text("chosen", 0.7, PAPER)); });
-            });
-            if self.m.last == Some(Do::Role(e)) { self.again = Some(b.id()); }
-        });
-    }
     fn field(&mut self, p: P, label: &str, f: Field, value: &str, placeholder: &str) {
-        self.note(p, label, PAPER);
-        let mut b = p.spawn((Do::Edit(f), Btn::default(), Node { width: percent(100), height: rem(2.1), flex_shrink: 0.0, align_items: AlignItems::Center, padding: UiRect::horizontal(rem(0.7)), border: px(2).all(), border_radius: BorderRadius::all(rem(0.5)), ..default() }, BorderColor::all(BRASS), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35))));
+        if !label.is_empty() { self.note(p, label, PAPER); }
+        let mut b = p.spawn((Do::Edit(f), Btn::default(), Node { width: percent(100), height: rem(2.4), overflow: Overflow::clip(), flex_shrink: 0.0, align_items: AlignItems::Center, padding: UiRect::horizontal(rem(0.7)), border: px(2).all(), border_radius: BorderRadius::all(rem(0.5)), ..default() }, BorderColor::all(BRASS), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35))));
         b.with_children(|p| {
-            p.spawn((Input(f), TextInput, EditableText { max_characters: Some(48), ..EditableText::new(value) }, EditableTextFilter::new(move |c| match f { Field::Seed => c.is_ascii_alphanumeric() || c == ' ' || c == '-', Field::Address => c.is_ascii_alphanumeric() || " .:-_[]".contains(c) }),
+            p.spawn((Input(f), Name::new(match f { Field::Name => "Your name", Field::Seed => "Puzzle seed", Field::Address => "Join code or address" }), TextInput, EditableText { allow_newlines: false, max_characters: Some(if f == Field::Name { 20 } else { 48 }), ..EditableText::new(value) }, EditableTextFilter::new(move |c| match f { Field::Name => !c.is_control(), Field::Seed => c.is_ascii_alphanumeric() || c == ' ' || c == '-', Field::Address => c.is_ascii_alphanumeric() || " .:-_[]".contains(c) }),
                 TextLayout::no_wrap(), TextFont { font_size: FontSize::Rem(0.95), ..default() }, TextColor(PAPER), TextCursorStyle { color: BRASS, selection_color: TEAL, ..default() }, Node { width: percent(100), ..default() }));
             p.spawn((Placeholder(f), text(placeholder, 0.95, MUTED), Pickable::IGNORE, Node { position_type: PositionType::Absolute, left: rem(0.9), ..default() }));
         });
+        if f != Field::Seed { self.first.get_or_insert(b.id()); }
         if self.m.last == Some(Do::Edit(f)) { self.again = Some(b.id()); }
     }
     fn relaxed(&self, p: P) {
@@ -203,73 +243,135 @@ impl Page_<'_> {
     }
     fn replaces_save(&self, p: P) { if let Some(s) = &self.m.save { self.banner(p, Glyph::Book, format!("This replaces your saved game ({}).", chapter_name(s.game.chapter))); } }
 
+    fn name(&mut self, p: P) {
+        let editing = !self.set.username.trim().is_empty();
+        p.spawn((ProfileDetail, Node { column_gap: px(12), align_items: AlignItems::Center, flex_shrink: 0., ..default() }))
+            .with_children(|p| {
+                p.spawn(theme::icon(self.icons.1.profile.clone(), 1.6, BRASS));
+                p.spawn(text(if editing { "Your profile" } else { "Welcome to Cutaway" }, 1.28, PAPER));
+            });
+        p.spawn((ProfileDetail, text("Choose the name your partner sees in the waiting room.", 0.81, theme::SOFT)));
+        self.field(p, "", Field::Name, &self.m.name, "Your name");
+        p.spawn((ProfileDetail, NameGuide, text("", 0.76, theme::TEAL_TEXT)));
+        if editing {
+            self.actions(p, &[("Cancel", Do::Page(Page::Main)), ("Save name", Do::Name)]);
+        } else { self.button(p, "Continue", Do::Name); }
+    }
     fn main(&mut self, p: P) {
         if let NetStatus::Failed(why) = self.status { self.banner(p, Glyph::Phone, why.clone()); }
         if let Some(s) = &self.m.save {
-            self.button(p, "Continue", Do::Continue);
-            p.spawn((text(format!("{}, {}", chapter_name(s.game.chapter), if s.online { "hosted online" } else { "solo" }), 0.75, MUTED), Node { align_self: AlignSelf::Center, margin: UiRect::bottom(rem(0.2)), flex_shrink: 0.0, ..default() }));
+            let label = format!("Continue {}  /  {}", if s.online { "online" } else { "solo" }, super::hud::chapter_name(s.game.chapter));
+            self.button(p, &label, Do::Continue);
         }
-        self.pair(p, &[("New solo game", Do::Page(Page::Solo)), ("Host online game", Do::Page(Page::Host)), ("Join online game", Do::Page(Page::Join)), ("Settings", Do::Open(Show::Settings)), ("Credits", Do::Open(Show::Credits)), #[cfg(not(any(target_os = "ios", target_arch = "wasm32")))] ("Quit", Do::Quit)]);
-    }
-    fn solo(&mut self, p: P) {
-        self.heading(p, "New solo game", if TOUCH {
-            "Tap the hourglass to swap eras.".into()
-        } else { format!("You play both of them. {} swaps eras whenever you like.", key_name(key_for(Act::SwapEra, &self.set.bindings))) });
-        self.button(p, "Begin", Do::Begin);
-        self.note(p, "Start as", PAPER);
-        self.era_choice(p);
-        self.field(p, "Seed (same seed, same puzzles)", Field::Seed, &self.m.seed, "random");
-        self.relaxed(p);
-        self.replaces_save(p);
-        self.button(p, "Back", Do::Page(Page::Main));
-    }
-    fn host(&mut self, p: P) {
-        self.heading(p, "Host online game", "You pick an era, your colleague gets the other one. Swap roles for a different game next time.".into());
-        if let NetStatus::Failed(why) = self.status { self.banner(p, Glyph::Phone, why.clone()); }
-        self.button(p, "Get a join code", Do::OpenRoom);
-        self.note(p, "You are", PAPER);
-        self.era_choice(p);
-        self.field(p, "Seed (same seed, same puzzles)", Field::Seed, &self.m.seed, "random");
-        self.relaxed(p);
-        self.replaces_save(p);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.button(p, "Same network, no server", Do::OpenDoors);
-        self.button(p, "Back", Do::Page(Page::Main));
-    }
-    fn lobby(&mut self, p: P) {
-        match self.status {
-            NetStatus::Failed(why) => { self.heading(p, "The phone line is down", String::new()); self.banner(p, Glyph::Phone, why.clone()); self.button(p, "Try again", if self.m.room { Do::OpenRoom } else { Do::OpenDoors }); }
-            NetStatus::Room { .. } | NetStatus::Connected if !self.m.room => self.heading(p, "Opening the lobby", "One moment.".into()),
-            NetStatus::Room { code } => {
-                self.heading(p, "The lobby is open", format!("Tell {} to choose \"Join online game\" and type:", self.m.era.0.other().title()));
-                self.big(p, code.clone());
-                self.button(p, "Enter the manor", Do::Enter);
-                self.note(p, "They can join now or while you are already playing.", MUTED);
+        p.spawn(theme::grid(2, 10.)).with_children(|p| {
+            for (page, glyph, label, detail) in [
+                (Page::Local, Glyph::Hourglass, "Local", "Solo"),
+                (Page::Online, Glyph::Phone, "Online", "Co-op"),
+            ] {
+                let act = Do::Page(page);
+                let mut tile = p.spawn((act, Btn::default(), theme::BtnSkin::era(if page == Page::Local { Era::Curator } else { Era::Archivist }),
+                    BorderColor::DEFAULT, Node {
+                        flex_direction: FlexDirection::Column,
+                        min_height: if self.layout.short { px(118) } else { rem(7.0) },
+                        row_gap: px(4), padding: UiRect::all(px(5)), ..theme::btn_node()
+                    }));
+                tile.with_children(|p| {
+                    if !self.layout.tight { p.spawn(theme::icon(self.icons.get(glyph), if self.layout.short { 2.0 } else { 2.35 }, PAPER)); }
+                    p.spawn(text(label, 1.16, PAPER));
+                    p.spawn(text(detail, 0.78, PAPER));
+                });
+                self.first.get_or_insert(tile.id());
+                if self.m.last == Some(act) { self.again = Some(tile.id()); }
             }
-            NetStatus::Connected => { self.heading(p, "Your colleague is here", "Mind the goose.".into()); self.button(p, "Enter the manor", Do::Enter); }
-            NetStatus::Hosting { port, lan_ip } => {
-                self.heading(p, "The lobby is open", format!("Tell {} to choose \"Join online game\" and type:", self.m.era.0.other().title()));
-                self.big(p, format!("{lan_ip}:{port}"));
-                self.note(p, format!("That works on the same network. Over the internet, forward UDP port {port} on your router and share your public address instead."), MUTED);
-                self.button(p, "Enter the manor", Do::Enter);
-                self.note(p, "They can join now or while you are already playing.", MUTED);
-            }
-            _ => self.heading(p, "Opening the lobby", lobby_wait_hint(self.m.room, self.waking)),
-        }
-        self.button(p, "Cancel", Do::Cancel);
+        });
     }
-    fn join(&mut self, p: P) {
-        self.heading(p, "Join online game", "Your host sees the code in the lobby and in their pause menu.".into());
-        if *self.status == NetStatus::Connecting {
+    fn local(&mut self, p: P) {
+        self.heading(p, "Local", if TOUCH {
+            "Play both eras. Tap the hourglass to swap.".into()
+        } else { format!("Play both eras. Press {} to swap.", key_name(key_for(Act::SwapEra, &self.set.bindings))) });
+        p.spawn(theme::grid(if self.layout.narrow { 1 } else { 2 }, 14.)).with_children(|p| {
+            p.spawn(form_column()).with_children(|p| self.field(p, "Puzzle seed", Field::Seed, &self.m.seed, "Random"));
+            p.spawn(form_column()).with_children(|p| self.relaxed(p));
+        });
+        self.replaces_save(p);
+        self.actions(p, &[("Back", Do::Page(Page::Main)), ("Begin", Do::Begin)]);
+        self.first = self.primary.or(self.first);
+    }
+    fn online(&mut self, p: P) {
+        self.heading(p, "Online", String::new());
+        if *self.status == NetStatus::Connecting && !self.m.room {
             self.banner(p, Glyph::Hourglass, join_wait_hint(&self.set.last_address, parse_code(&self.set.last_address).is_some(), self.in_room, self.waking));
             self.button(p, "Cancel", Do::Cancel);
             return;
         }
         if let NetStatus::Failed(why) = self.status { self.banner(p, Glyph::Phone, why.clone()); }
-        self.field(p, "Join code, or address on the same network", Field::Address, &self.m.address, "GOOSE-VALVE-427");
-        self.button(p, "Join", Do::Join);
+        let columns = if self.layout.narrow { 1 } else { 2 };
+        p.spawn(theme::grid(columns, 16.)).with_children(|p| {
+            p.spawn(form_column()).with_children(|p| {
+                self.note(p, if cfg!(target_arch = "wasm32") { "Join code" } else { "Join code or LAN address" }, PAPER);
+                self.field(p, "", Field::Address, &self.m.address, "GOOSE-VALVE-427");
+                self.button(p, "Join", Do::Join);
+            });
+            p.spawn(form_column()).with_children(|p| {
+                self.note(p, "Host a game", PAPER);
+                self.button(p, "Get a join code", Do::OpenRoom);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.button(p, "Host on LAN", Do::OpenDoors);
+            });
+        });
+        self.replaces_save(p);
         self.button(p, "Back", Do::Page(Page::Main));
     }
+    fn lobby(&mut self, p: P) {
+        match self.status {
+            NetStatus::Failed(why) => { self.heading(p, "The phone line is down", String::new()); self.banner(p, Glyph::Phone, why.clone()); self.button(p, "Try again", if self.m.room { Do::OpenRoom } else { Do::OpenDoors }); }
+            _ if self.m.room && self.lobby.is_some() => return self.room_lobby(p),
+            NetStatus::Room { .. } if !self.m.room => self.heading(p, "Opening the lobby", "One moment.".into()),
+            NetStatus::Hosting { port, lan_ip } => {
+                self.heading(p, "The lobby is open", format!("Tell {} to choose Online and type:", self.m.era.0.other().title()));
+                self.big(p, format!("{lan_ip}:{port}"));
+                self.note(p, format!("That works on the same network. Over the internet, forward UDP port {port} on your router and share your public address instead."), MUTED);
+                self.button(p, "Enter the manor", Do::Enter);
+                self.note(p, "They can join now or while you are already playing.", MUTED);
+            }
+            NetStatus::Connected if !self.m.room => { self.heading(p, "Your colleague is here", "Mind the goose.".into()); self.button(p, "Enter the manor", Do::Enter); }
+            _ => self.heading(p, "Opening the lobby", lobby_wait_hint(self.m.room, self.waking)),
+        }
+        self.button(p, "Cancel", Do::Cancel);
+    }
+    fn room_lobby(&mut self, p: P) {
+        let Some(lobby) = self.lobby.cloned() else { self.heading(p, "Opening the lobby", lobby_wait_hint(true, self.waking)); return };
+        self.heading(p, "Waiting room", if self.layout.short { String::new() } else {
+            "Share this code. The manor assigns your eras when both players are ready.".into()
+        });
+        p.spawn(theme::grid(if self.layout.narrow { 1 } else { 2 }, 14.)).with_children(|p| {
+            p.spawn(form_column()).with_children(|p| {
+                self.big(p, lobby.code.clone());
+                for i in 0..2 {
+                    let name = lobby.names[i].as_deref().unwrap_or("Waiting for guest");
+                    let ready = if lobby.names[i].is_none() { "" } else if lobby.ready[i] { " - Ready" } else { " - Not ready" };
+                    let you = if lobby.you as usize == i { " (you)" } else { "" };
+                    self.note(p, format!("{name}{you}{ready}"), if lobby.ready[i] { theme::TEAL_TEXT } else { PAPER });
+                }
+            });
+            p.spawn(form_column()).with_children(|p| {
+                if lobby.host && !lobby.continued {
+                    self.field(p, "Puzzle seed", Field::Seed, &self.m.seed, "Random");
+                    self.relaxed(p);
+                } else {
+                    self.note(p, format!("Seed {}", lobby.seed), PAPER);
+                    self.note(p, if lobby.relaxed { "Relaxed mode is on." } else { "Relaxed mode is off." }, MUTED);
+                }
+            });
+        });
+        if let Some(n) = lobby.countdown { self.banner(p, Glyph::Hourglass, format!("Starting in {n}...")); }
+        let ready = lobby.ready[lobby.you as usize];
+        self.actions(p, &[("Cancel", Do::Cancel), (if ready { "Not ready" } else { "Ready" }, Do::Ready)]);
+        self.first = self.primary;
+    }
+}
+fn form_column() -> Node {
+    Node { flex_direction: FlexDirection::Column, row_gap: px(7), min_width: px(0), justify_content: JustifyContent::Center, ..default() }
 }
 fn chapter_name(c: Chapter) -> &'static str { match c { Chapter::Study => "Chapter 1: The Study", Chapter::Clocktower => "Chapter 2: The Clocktower", Chapter::Observatory => "Chapter 3: The Observatory", Chapter::Victory => "The End" } }
 fn lobby_wait_hint(room: bool, waking: bool) -> String {
@@ -283,16 +385,17 @@ fn join_wait_hint(address: &str, code: bool, in_room: bool, waking: bool) -> Str
     else { format!("Connecting to {address}. One moment.") }
 }
 
-fn pause_ui(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>>, s: Res<Session>, status: Res<NetStatus>, q: Query<Entity, With<PauseRoot>>, mut focus: ResMut<Focus>, mut built: Local<String>) {
+fn pause_ui(compact: Res<theme::Layout>, mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>>, s: Res<Session>, status: Res<NetStatus>, q: Query<Entity, With<PauseRoot>>, mut focus: ResMut<Focus>, mut built: Local<String>) {
     let open = *ov == Overlay::Pause && *state.get() != AppState::Menu;
-    let key = if open { format!("{:?} {} {:?}", s.mode, s.partner, *status) } else { String::new() };
+    let key = if open { format!("{:?} {} {:?} {}", s.mode, s.partner, *status, compact.narrow) } else { String::new() };
     if key == *built { return; }
     for e in &q { commands.entity(e).despawn(); }
     *built = key;
     if !open { return; }
     let mut first = None;
-    commands.spawn((theme::overlay_root(), PauseRoot)).with_children(|p| { p.spawn(theme::card(24.0)).with_children(|p| {
-        p.spawn(text("Paused", 1.6, BRASS));
+    commands.spawn((theme::overlay_root(), PauseRoot)).with_children(|p| {
+        p.spawn(theme::card(30.)).with_children(|p| {
+            p.spawn((text("Paused", 1.45, BRASS), Node { flex_shrink: 0.0, ..default() }));
         let line = match (s.mode, s.partner) {
             (Mode::Solo, _) => format!("{}. Both eras are waiting for you.", chapter_name(s.game.chapter)),
             (_, true) => "The manor does not stop: your colleague is still at work.".into(),
@@ -300,22 +403,31 @@ fn pause_ui(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>
             (Mode::Join, false) if matches!(*status, NetStatus::Room { .. }) => if let NetStatus::Room { code } = &*status { format!("Waiting for your colleague. They can join with the code {code}") } else { String::new() },
             (Mode::Join, false) => "The line to your host is quiet.".into(),
         };
-        p.spawn(text(line, 0.8, PAPER));
-        let guest = s.mode == Mode::Join && !s.owner;
-        let leave = if guest { "Leave game" } else { "Save and quit to menu" };
-        for (l, d) in [("Resume", Do::Resume), ("Clue journal", Do::Open(Show::Journal)), ("Settings", Do::Open(Show::Settings)), (leave, Do::Leave), (if guest { "Quit" } else { "Save and quit" }, Do::Quit)] {
-            if TOUCH && d == Do::Quit { continue; }
-            let mut b = p.spawn((theme::button(l), d));
-            b.entry::<Node>().and_modify(|mut n| n.flex_shrink = 0.0);
-            first.get_or_insert(b.id());
-        }
+        p.spawn((text(line, 0.8, PAPER), Node { flex_shrink: 0.0, ..default() }));
+        p.spawn((Body, ScrollArea, theme::Thumbed::default(), Node {
+            padding: UiRect::all(px(6)), ..theme::card_body_fit()
+        })).with_children(|p| {
+            let guest = s.mode == Mode::Join && !s.owner;
+            let mut resume = p.spawn((theme::button("Resume"), Do::Resume));
+            resume.entry::<Btn>().and_modify(|mut b| b.on = true);
+            first = Some(resume.id());
+            p.spawn(theme::grid(2, 10.)).with_children(|p| {
+                p.spawn((theme::button("Journal"), Do::Open(Show::Journal)));
+                p.spawn((theme::button("Settings"), Do::Open(Show::Settings)));
+                let leave = if guest { "Leave game" } else { "Save & go to menu" };
+                let mut b = p.spawn((theme::button(leave), Do::Leave));
+                if TOUCH { b.entry::<Node>().and_modify(|mut n| n.grid_column = GridPlacement::span(2)); }
+                else { p.spawn((theme::button(if guest { "Quit" } else { "Save and quit" }), Do::Quit)); }
+            });
+        });
     }); });
     focus.0 = first;
 }
 
 // ---------------------------------------------------------------- input
 
-fn press(mut ev: MessageReader<Pressed>, q: Query<&Do>, inputs: Query<(Entity, &Input)>, mut texts: Query<&mut EditableText>, mut m: ResMut<Menu>, mut set: ResMut<Settings>, s: Res<Session>, state: Res<State<AppState>>, mut start: MessageWriter<StartGame>, (mut net, mut room): (MessageWriter<NetCmd>, MessageWriter<RoomCmd>), mut next: ResMut<NextState<AppState>>, mut ov: ResMut<Overlay>, mut input: ResMut<InputFocus>, mut exit: MessageWriter<AppExit>, mut commands: Commands, shot: Option<Res<Shot>>) {
+fn press(mut ev: MessageReader<Pressed>, q: Query<&Do>, inputs: Query<(Entity, &Input)>, mut texts: Query<&mut EditableText>, mut m: ResMut<Menu>, mut set: ResMut<Settings>, (s, online): (Res<Session>, Res<Online>), state: Res<State<AppState>>, mut start: MessageWriter<StartGame>, (mut net, mut room): (MessageWriter<NetCmd>, MessageWriter<RoomCmd>), mut next: ResMut<NextState<AppState>>, (mut ov, mut stack): (ResMut<Overlay>, ResMut<OverlayStack>), mut input: ResMut<InputFocus>, mut exit: MessageWriter<AppExit>, mut commands: Commands, shot: Option<Res<Shot>>) {
+    let ready_now = online.lobby.as_ref().map(|l| l.ready[l.you as usize]);
     for e in ev.read() {
         let Ok(&d) = q.get(e.0) else { continue };
         if m.last != Some(d) { m.last = Some(d); }
@@ -324,19 +436,26 @@ fn press(mut ev: MessageReader<Pressed>, q: Query<&Do>, inputs: Query<(Entity, &
         match d {
             Do::Continue => if let Some(sv) = m.save.clone() {
                 m.era = Era1(sv.era);
-                if sv.room { m.page = Page::Lobby; m.room = true; m.lobby = Some((sv.game.clone(), true)); room.write(RoomCmd::Create { game: Box::new(rules(sv.game)), era: sv.era }); }
+                if sv.room { m.page = Page::Lobby; m.room = true; m.lobby = Some((sv.game.clone(), true)); m.seed = sv.game.seed.to_string(); room.write(RoomCmd::Create { game: Box::new(rules(sv.game)), era: Some(sv.era) }); }
                 else if sv.online { m.room = false; m.lobby = Some((sv.game, true)); m.page = Page::Lobby; net.write(NetCmd::Host { port: DEFAULT_PORT, host_era: sv.era }); }
                 else { start.write(StartGame { game: rules(sv.game), mode: Mode::Solo, era: sv.era, skip_intro: true }); }
             },
             // Moving on also clears an old connection error.
-            Do::Page(to) => { m.page = to; net.write(NetCmd::Disconnect); }
-            Do::Open(x) => *ov = match x { Show::Settings => Overlay::Settings, Show::Credits => Overlay::Credits, Show::Journal => Overlay::Journal },
-            Do::Role(e) => m.era = Era1(e),
-            Do::Begin => { start.write(StartGame { game: rules(Game::new(seed_from(&m.seed))), mode: Mode::Solo, era: m.era.0, skip_intro: !INTRO }); }
+            Do::Page(to) => {
+                if to == Page::Name { m.name = set.username.clone(); }
+                input.clear();
+                m.page = to; if to != Page::Name { net.write(NetCmd::Disconnect); } }
+            Do::Open(x) => stack.push(&mut ov, match x { Show::Settings => Overlay::Settings, Show::Credits => Overlay::Credits, Show::Journal => Overlay::Journal }),
+            Do::Begin => { start.write(StartGame { game: rules(Game::new(seed_from(&m.seed))), mode: Mode::Solo, era: Era::Curator, skip_intro: !INTRO }); }
+            Do::Name => {
+                if commit_name(&mut m, &mut set, &mut commands) { input.clear(); }
+            }
             Do::OpenRoom => {
-                if m.lobby.is_none() { m.lobby = Some((Game::new(seed_from(&m.seed)), false)); }
+                let game = rules(Game::new(seed_from(&m.seed)));
+                m.seed = game.seed.to_string();
+                m.lobby = Some((game.clone(), false));
                 (m.page, m.room) = (Page::Lobby, true);
-                if let Some((g, _)) = &m.lobby { room.write(RoomCmd::Create { game: Box::new(rules(g.clone())), era: m.era.0 }); }
+                room.write(RoomCmd::Create { game: Box::new(game), era: None });
             }
             Do::OpenDoors => {
                 m.room = false;
@@ -352,12 +471,13 @@ fn press(mut ev: MessageReader<Pressed>, q: Query<&Do>, inputs: Query<(Entity, &
                 if let Ok(mut t) = texts.get_mut(e) { t.queue_edit(TextEdit::SelectAll); }
             },
             Do::Join => join(&mut m, &mut set, &mut net, &mut room, &mut commands),
-            Do::Cancel => { net.write(NetCmd::Disconnect); m.lobby = None; m.page = Page::Main; }
-            Do::Resume => *ov = Overlay::None,
+            Do::Ready => if let Some(ready) = ready_now { room.write(RoomCmd::Ready(!ready)); },
+            Do::Cancel => { net.write(NetCmd::Disconnect); m.lobby = None; m.page = if m.room { Page::Online } else { Page::Main }; m.room = false; }
+            Do::Resume => stack.pop(&mut ov),
             Do::Leave => {
                 if shot.is_none() { save_session(&s); }
                 if s.mode != Mode::Solo { net.write(NetCmd::Disconnect); }
-                *ov = Overlay::None;
+                stack.clear(&mut ov);
                 next.set(AppState::Menu);
             }
             // `save_on_exit` writes the save.
@@ -369,21 +489,66 @@ fn join(m: &mut Menu, set: &mut Settings, net: &mut MessageWriter<NetCmd>, room:
     let a = m.address.trim().to_string();
     if a.is_empty() { return; }
     if set.last_address != a { set.last_address = a.clone(); commands.queue(SaveSettingsDeferred::default()); }
-    if let Some(code) = parse_code(&a) { room.write(RoomCmd::Join { code }); } else { net.write(NetCmd::Join { address: a }); }
+    if let Some(code) = parse_code(&a) { m.page = Page::Lobby; m.room = true; room.write(RoomCmd::Join { code }); } else { m.page = Page::Lobby; m.room = false; net.write(NetCmd::Join { address: a }); }
 }
+/// Host seed and relaxed mode follow the waiting room until the game starts.
+fn sync_lobby(m: Res<Menu>, set: Res<Settings>, online: Res<Online>, mut room: MessageWriter<RoomCmd>, mut last: Local<Option<(u64, bool)>>) {
+    let Some(lobby) = online.lobby.as_ref().filter(|l| l.host && !l.continued) else { *last = None; return };
+    if m.page != Page::Lobby { return; }
+    let want = (if m.seed.trim().is_empty() { lobby.seed } else { seed_from(&m.seed) }, set.relaxed);
+    if lobby.seed == want.0 && lobby.relaxed == want.1 { *last = Some(want); return; }
+    if *last == Some(want) { return; }
+    *last = Some(want);
+    room.write(RoomCmd::Setup { seed: want.0, relaxed: want.1 });
+}
+#[derive(Component)] struct NameGuide;
+#[derive(Component)] struct ProfileDetail;
+fn profile(m: Res<Menu>, area: Res<super::safe_area::SafeArea>, mut details: Query<&mut Node, With<ProfileDetail>>, mut guide: Query<&mut Text, With<NameGuide>>,
+    mut buttons: Query<(&Do, &mut Btn)>, fields: Query<(Entity, &Input), Added<Input>>,
+    mut input: ResMut<InputFocus>) {
+    let Ok(mut text) = guide.single_mut() else { return };
+    for (e, i) in &fields {
+        if i.0 == Field::Name && !TOUCH { input.set(e, FocusCause::Navigated); }
+    }
+    for mut n in &mut details {
+        let display = if area.keyboard_open() { Display::None } else { Display::Flex };
+        if n.display != display { n.display = display; }
+    }
+    let empty = m.name.trim().is_empty();
+    let label = if empty && !m.name.is_empty() { "Enter a name with more than spaces.".into() }
+        else { format!("{} / 20 characters", m.name.chars().count()) };
+    if text.0 != label { text.0 = label; }
+    for (d, mut b) in &mut buttons {
+        if *d == Do::Name && b.disabled != empty { b.disabled = empty; }
+    }
+}
+
+fn commit_name(m: &mut Menu, set: &mut Settings, commands: &mut Commands) -> bool {
+    let name = m.name.trim();
+    if name.is_empty() || name.chars().count() > 20 || name.chars().any(char::is_control) { return false; }
+    if name != set.username {
+        set.username = name.to_owned();
+        commands.queue(SaveSettingsSync::Always);
+    }
+    m.page = Page::Main;
+    true
+}
+
 /// Text fields: Enter (or a click) starts typing, Enter again finishes, arrows and Tab leave.
-fn fields(keys: Res<ButtonInput<KeyCode>>, mut input: ResMut<InputFocus>, q: Query<(Entity, &Input, &EditableText, &ChildOf)>, mut m: ResMut<Menu>, mut focus: ResMut<Focus>, mut set: ResMut<Settings>, mut net: MessageWriter<NetCmd>, mut room: MessageWriter<RoomCmd>, mut commands: Commands) {
+fn fields(mut events: MessageReader<bevy::input::keyboard::KeyboardInput>, keys: Res<ButtonInput<KeyCode>>, mut input: ResMut<InputFocus>, q: Query<(Entity, &Input, &EditableText, &ChildOf)>, mut m: ResMut<Menu>, mut focus: ResMut<Focus>, mut set: ResMut<Settings>, mut net: MessageWriter<NetCmd>, mut room: MessageWriter<RoomCmd>, mut commands: Commands) {
+    let submit = super::return_pressed(&keys, &mut events);
     for (_, i, t, _) in &q {
         let v = t.value().to_string();
-        if i.0 == Field::Seed && m.seed != v { m.seed = v; } else if i.0 == Field::Address && m.address != v { m.address = v; }
+        if i.0 == Field::Seed && m.seed != v { m.seed = v; } else if i.0 == Field::Address && m.address != v { m.address = v; } else if i.0 == Field::Name && m.name != v { m.name = v; }
     }
-    let Some((_, i, _, wrap)) = input.get().and_then(|e| q.get(e).ok()) else { return };
+    let Some((_, i, field, wrap)) = input.get().and_then(|e| q.get(e).ok()) else { return };
     focus.0 = Some(wrap.parent());
     if !m.typing { return; } // the key press that opened the field
     let hit = |k: &[KeyCode]| k.iter().any(|k| keys.just_pressed(*k));
-    let done = hit(&[KeyCode::Enter, KeyCode::NumpadEnter]);
+    let done = !field.is_composing() && submit;
     if done && i.0 == Field::Address { join(&mut m, set.bypass_change_detection(), &mut net, &mut room, &mut commands); set.set_changed(); }
-    if done || hit(&[KeyCode::Tab, KeyCode::ArrowUp, KeyCode::ArrowDown]) { input.clear(); }
+    if done && i.0 == Field::Name && !commit_name(&mut m, &mut set, &mut commands) { return; }
+    if done || hit(&[KeyCode::Escape, KeyCode::Tab, KeyCode::ArrowUp, KeyCode::ArrowDown]) { input.clear(); }
 }
 /// Back steps out of a page. Escape inside a text field only leaves the field.
 fn back_key(mut c: ResMut<Controls>, state: Res<State<AppState>>, ov: Res<Overlay>, input: Res<InputFocus>, q: Query<(), With<Input>>, mut m: ResMut<Menu>, mut net: MessageWriter<NetCmd>, mut prev: Local<bool>) {
@@ -396,20 +561,24 @@ fn back_key(mut c: ResMut<Controls>, state: Res<State<AppState>>, ov: Res<Overla
         c.just.remove(&Act::Back);
         net.write(NetCmd::Disconnect);
         m.lobby = None;
-        m.page = Page::Main;
+        m.room = false;
+        m.page = if m.page == Page::Lobby { Page::Online } else { Page::Main };
     }
     *prev = front;
 }
 /// Pause opens and closes the pause menu, but only when nobody else reacted to the same key press.
-fn pause_key(mut c: ResMut<Controls>, state: Res<State<AppState>>, mut ov: ResMut<Overlay>, mut prev: Local<Overlay>) {
+fn pause_key(mut c: ResMut<Controls>, state: Res<State<AppState>>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, mut prev: Local<Overlay>) {
     if *state.get() == AppState::Playing && *prev == *ov && (c.just(Act::Pause) || c.just(Act::Back)) {
-        let to = match *ov { Overlay::None => Some(Overlay::Pause), Overlay::Pause => Some(Overlay::None), _ => None };
-        if let Some(to) = to { *ov = to; c.just.remove(&Act::Pause); c.just.remove(&Act::Back); }
+        match *ov {
+            Overlay::None => { stack.push(&mut ov, Overlay::Pause); c.just.remove(&Act::Pause); c.just.remove(&Act::Back); }
+            Overlay::Pause => { stack.pop(&mut ov); c.just.remove(&Act::Pause); c.just.remove(&Act::Back); }
+            _ => {}
+        }
     }
     if *prev != *ov { *prev = ov.clone(); }
 }
 fn placeholders(m: Res<Menu>, mut q: Query<(&Placeholder, &mut Visibility)>) {
-    for (p, mut v) in &mut q { let empty = match p.0 { Field::Seed => m.seed.is_empty(), Field::Address => m.address.is_empty() }; v.set_if_neq(if empty { Visibility::Inherited } else { Visibility::Hidden }); }
+    for (p, mut v) in &mut q { let empty = match p.0 { Field::Seed => m.seed.is_empty(), Field::Address => m.address.is_empty(), Field::Name => m.name.is_empty() }; v.set_if_neq(if empty { Visibility::Inherited } else { Visibility::Hidden }); }
 }
 fn follow_focus(focus: Res<Focus>, parents: Query<&ChildOf>, bodies: Query<(), With<Body>>, mut last: Local<Option<Entity>>, mut commands: Commands) {
     if *last == focus.0 { return; }
@@ -473,7 +642,7 @@ fn store_web(save: &Save) -> Result<(), String> {
 }
 /// Per-user folder for save files; None when the environment does not say.
 #[cfg(not(target_arch = "wasm32"))]
-fn data_dir() -> Option<PathBuf> {
+pub(crate) fn data_dir() -> Option<PathBuf> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
     if cfg!(any(target_os = "macos", target_os = "ios")) { Some(var("HOME")?.join("Library/Application Support/Cutaway")) }
     else if cfg!(target_os = "windows") { Some(var("APPDATA")?.join("Cutaway")) }

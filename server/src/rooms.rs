@@ -13,7 +13,8 @@ const CHECK: Duration = Duration::from_secs(5);
 pub struct Rooms { map: HashMap<String, Room>, /// where each seated connection plays
     seated: HashMap<Conn, String>, max: usize, keep_empty: Duration }
 struct Room { key: String, game: Game, /// game clock in ms; stands still while nobody is connected
-    ms: f64, seen: Instant, began: bool, owner: Era, seats: [Option<Player>; 2], empty: Instant, check: Instant }
+    ms: f64, seen: Instant, began: bool, owner: Era, seats: [Option<Player>; 2], empty: Instant, check: Instant,
+    names: [Option<String>; 2], ready: [bool; 2], keep_era: Option<Era>, countdown: Option<Instant>, shown: Option<u8> }
 struct Player { conn: Conn, out: Out }
 
 /// A player whose queue is full is not reading any more: closing the queue ends their connection.
@@ -22,9 +23,9 @@ pub fn json(m: &ToPlayer) -> Utf8Bytes { serde_json::to_string(m).unwrap_or_defa
 fn random() -> u64 { getrandom::u64().expect("the system has random numbers") }
 
 impl Room {
-    fn new(key: String, game: Game, began: bool, owner: Era) -> Self {
+    fn new(key: String, game: Game, began: bool, owner: Era, keep_era: Option<Era>) -> Self {
         let now = Instant::now();
-        Self { key, ms: game.now as f64, game, seen: now, began, owner, seats: [None, None], empty: now, check: now }
+        Self { key, ms: game.now as f64, game, seen: now, began, owner, seats: [None, None], empty: now, check: now, names: [None, None], ready: [false, false], keep_era, countdown: None, shown: None }
     }
     fn occupied(&self) -> bool { self.seats.iter().any(Option::is_some) }
     fn stamp(&mut self) -> u64 {
@@ -44,8 +45,29 @@ impl Room {
     fn tell(&mut self, m: &ToPlayer) { let m = json(m); for p in &mut self.seats { send(p, m.clone()); } }
     fn snapshot(&mut self, era: Era) { let m = json(&ToPlayer::Snapshot { game: Box::new(self.game.clone()), your_era: era }); send(&mut self.seats[era.idx()], m); }
     fn partners(&mut self) { for e in [Era::Curator, Era::Archivist] { let there = self.seats[e.other().idx()].is_some(); send(&mut self.seats[e.idx()], json(&ToPlayer::Partner(there))); } }
-    fn seat(&self, code: &str, era: Era) -> Seat { Seat { code: code.into(), key: self.key.clone(), era, owner: self.owner == era, began: self.began } }
-    fn era_of(&self, conn: Conn) -> Option<Era> { [Era::Curator, Era::Archivist].into_iter().find(|e| self.seats[e.idx()].as_ref().is_some_and(|p| p.conn == conn)) }
+    fn lobby_partners(&mut self) { for i in 0..2 { let there = self.seats[1 - i].is_some(); send(&mut self.seats[i], json(&ToPlayer::Partner(there))); } }
+    fn left(&self) -> Option<u8> {
+        self.countdown.map(|at| at.saturating_duration_since(Instant::now()).as_secs_f32().ceil().clamp(1.0, READY_SECS as f32) as u8)
+    }
+    fn lobby(&self, code: &str, slot: usize) -> Lobby {
+        Lobby { code: code.into(), you: slot as u8, host: slot == 0, names: self.names.clone(), ready: self.ready, seed: self.game.seed, relaxed: self.game.relaxed, countdown: self.left(), continued: self.keep_era.is_some() }
+    }
+    fn tell_lobby(&mut self, code: &str) {
+        if self.began { return; }
+        for i in 0..2 { let m = json(&ToPlayer::Lobby(self.lobby(code, i))); send(&mut self.seats[i], m); }
+        self.shown = self.left();
+    }
+    fn arm(&mut self) {
+        let both = self.seats.iter().all(Option::is_some) && self.ready == [true, true];
+        if both { if self.countdown.is_none() { self.countdown = Some(Instant::now() + Duration::from_secs(READY_SECS as u64)); } }
+        else { self.countdown = None; self.shown = None; }
+    }
+    fn seat(&self, code: &str, slot: usize) -> Seat {
+        let era = if self.began { if slot == Era::Curator.idx() { Era::Curator } else { Era::Archivist } } else { Era::Curator };
+        Seat { code: code.into(), key: self.key.clone(), era: if self.began { era } else { self.keep_era.unwrap_or(Era::Curator) }, owner: if self.began { self.owner == era } else { slot == 0 }, began: self.began, slot: slot as u8 }
+    }
+    fn slot_of(&self, conn: Conn) -> Option<usize> { self.seats.iter().position(|p| p.as_ref().is_some_and(|p| p.conn == conn)) }
+    fn era_of(&self, conn: Conn) -> Option<Era> { self.began.then(|| [Era::Curator, Era::Archivist].into_iter().find(|e| self.seats[e.idx()].as_ref().is_some_and(|p| p.conn == conn))).flatten() }
 }
 
 /// Games come from players' machines, so they may be nonsense: make sure one survives the basics.
@@ -57,35 +79,42 @@ impl Rooms {
     pub fn new(max: usize, keep_empty: Duration) -> Self { Self { map: HashMap::new(), seated: HashMap::new(), max, keep_empty } }
     pub fn is_seated(&self, conn: Conn) -> bool { self.seated.contains_key(&conn) }
 
-    fn sit(&mut self, code: &str, era: Era, conn: Conn, out: Out) {
+    fn sit(&mut self, code: &str, slot: usize, name: String, conn: Conn, out: Out) {
         let Some(r) = self.map.get_mut(code) else { return };
         r.stamp(); // while still empty, so that the time nobody was there does not count
-        if let Some(old) = r.seats[era.idx()].replace(Player { conn, out }) { self.seated.remove(&old.conn); }
+        if let Some(old) = r.seats[slot].replace(Player { conn, out }) { self.seated.remove(&old.conn); }
         self.seated.insert(conn, code.into());
-        let seat = json(&ToPlayer::Seat(r.seat(code, era)));
-        send(&mut r.seats[era.idx()], seat);
-        if r.began { r.snapshot(era); }
-        r.partners();
+        r.names[slot] = Some(clean_name(&name));
+        r.ready[slot] = false;
+        r.arm();
+        let seat = json(&ToPlayer::Seat(r.seat(code, slot)));
+        send(&mut r.seats[slot], seat);
+        if r.began { r.snapshot(if slot == 0 { Era::Curator } else { Era::Archivist }); r.partners(); }
+        else { r.tell_lobby(code); r.lobby_partners(); }
     }
-    pub fn create(&mut self, game: Game, era: Era, conn: Conn, out: Out) -> Result<(), Deny> {
+    pub fn create(&mut self, game: Game, name: String, era: Option<Era>, conn: Conn, out: Out) -> Result<(), Deny> {
         if self.seated.contains_key(&conn) { return Ok(()); }
         if self.map.len() >= self.max { return Err(Deny::ServerFull); }
         if !plausible(&game) { return Err(Deny::BadGame); }
         let code = loop { let c = code_from(random()); if !self.map.contains_key(&c) { break c; } };
-        self.map.insert(code.clone(), Room::new(format!("{:016x}{:016x}", random(), random()), game, false, era));
-        self.sit(&code, era, conn, out);
+        self.map.insert(code.clone(), Room::new(format!("{:016x}{:016x}", random(), random()), game, false, era.unwrap_or(Era::Curator), era));
+        self.sit(&code, 0, name, conn, out);
         Ok(())
     }
-    pub fn join(&mut self, code: &str, conn: Conn, out: Out) -> Result<(), Deny> {
+    pub fn join(&mut self, code: &str, name: String, conn: Conn, out: Out) -> Result<(), Deny> {
         if self.seated.contains_key(&conn) { return Ok(()); }
         let r = self.map.get(code).ok_or(Deny::NoSuchRoom)?;
-        // The owner's seat is kept for them while they are in the lobby.
-        let free = |e: Era| r.seats[e.idx()].is_none();
-        let era = if free(r.owner.other()) { r.owner.other() } else if r.began && free(r.owner) { r.owner } else { return Err(Deny::Full) };
-        self.sit(code, era, conn, out);
+        let slot = if !r.began {
+            if r.seats[1].is_none() { 1 } else { return Err(Deny::Full) }
+        } else {
+            // The owner's seat is kept for them while they are in the lobby.
+            let free = |e: Era| r.seats[e.idx()].is_none();
+            if free(r.owner.other()) { r.owner.other().idx() } else if free(r.owner) { r.owner.idx() } else { return Err(Deny::Full) }
+        };
+        self.sit(code, slot, name, conn, out);
         Ok(())
     }
-    pub fn rejoin(&mut self, s: Seat, game: Option<Game>, conn: Conn, out: Out) -> Result<(), Deny> {
+    pub fn rejoin(&mut self, s: Seat, game: Option<Game>, name: String, conn: Conn, out: Out) -> Result<(), Deny> {
         if self.seated.contains_key(&conn) { return Ok(()); }
         match self.map.get(&s.code) {
             Some(r) if r.key != s.key => return Err(Deny::NoSuchRoom),
@@ -95,32 +124,65 @@ impl Rooms {
                 let game = game.ok_or(Deny::NoSuchRoom)?;
                 if self.map.len() >= self.max { return Err(Deny::ServerFull); }
                 if parse_code(&s.code).as_ref() != Some(&s.code) || s.key.len() != 32 || !plausible(&game) { return Err(Deny::BadGame); }
-                self.map.insert(s.code.clone(), Room::new(s.key, game, s.began, if s.owner { s.era } else { s.era.other() }));
+                self.map.insert(s.code.clone(), Room::new(s.key, game, s.began, if s.owner { s.era } else { s.era.other() }, s.began.then_some(if s.owner { s.era } else { s.era.other() })));
             }
         }
-        self.sit(&s.code, s.era, conn, out);
+        let slot = if s.began { s.era.idx() } else { s.slot.min(1) as usize };
+        self.sit(&s.code, slot, name, conn, out);
+        Ok(())
+    }
+    fn start(&mut self, code: &str) -> Result<(), Deny> {
+        let Some(r) = self.map.get_mut(code) else { return Ok(()) };
+        if r.began { return Ok(()); }
+        r.stamp();
+        r.began = true;
+        r.countdown = None;
+        let host = r.keep_era.unwrap_or_else(|| if random() % 2 == 0 { Era::Curator } else { Era::Archivist });
+        let guest = host.other();
+        let host_p = r.seats[0].take();
+        let guest_p = r.seats[1].take();
+        r.seats[host.idx()] = host_p;
+        r.seats[guest.idx()] = guest_p;
+        r.owner = host;
+        r.names = [None, None];
+        r.ready = [false, false];
+        for e in [Era::Curator, Era::Archivist] {
+            let seat = json(&ToPlayer::Seat(r.seat(code, e.idx())));
+            send(&mut r.seats[e.idx()], seat);
+            r.snapshot(e);
+        }
+        r.partners();
         Ok(())
     }
     /// Everything a seated player can do.
     pub fn act(&mut self, conn: Conn, m: ToServer) -> Result<(), Deny> {
         let Some(code) = self.seated.get(&conn).cloned() else { return Ok(()) };
         let Some(r) = self.map.get_mut(&code) else { return Ok(()) };
-        let Some(era) = r.era_of(conn) else { return Ok(()) };
+        let Some(slot) = r.slot_of(conn) else { return Ok(()) };
+        let era = r.era_of(conn);
         let done = match m {
-            ToServer::Begin if !r.began && era == r.owner => {
-                r.stamp();
-                r.began = true;
-                for e in [Era::Curator, Era::Archivist] { let seat = json(&ToPlayer::Seat(r.seat(&code, e))); send(&mut r.seats[e.idx()], seat); r.snapshot(e); }
-                r.partners();
+            ToServer::Begin if !r.began && slot == 0 => { let _ = r; return self.start(&code); }
+            ToServer::Ready(v) if !r.began => { r.ready[slot] = v; r.arm(); r.tell_lobby(&code); Ok(()) }
+            ToServer::Setup { seed, relaxed } if !r.began && slot == 0 && r.keep_era.is_none() => {
+                let sync = r.game.sync_secs;
+                let mut game = Game::new(seed);
+                game.relaxed = relaxed;
+                game.sync_secs = sync;
+                if !plausible(&game) { return Err(Deny::BadGame); }
+                r.game = game;
+                r.ready = [false, false];
+                r.arm();
+                r.tell_lobby(&code);
                 Ok(())
             }
-            ToServer::Intent(a) if r.began => match sanitize(a) { Some(a) => r.apply(era, a), None => Ok(()) },
-            ToServer::Resync if r.began => { r.snapshot(era); Ok(()) }
+            ToServer::Intent(a) if r.began => match (era, sanitize(a)) { (Some(era), Some(a)) => r.apply(era, a), _ => Ok(()) },
+            ToServer::Resync if r.began => { if let Some(era) = era { r.snapshot(era); } Ok(()) }
             ToServer::Again { game, era: want } if r.game.chapter == Chapter::Victory => {
+                let Some(era) = era else { return Ok(()) };
                 if !plausible(&game) || game.chapter == Chapter::Victory { return Err(Deny::BadGame); }
                 (r.ms, r.game) = (game.now as f64, *game);
                 if want != era { r.seats.swap(0, 1); r.owner = r.owner.other(); }
-                for e in [Era::Curator, Era::Archivist] { let seat = json(&ToPlayer::Seat(r.seat(&code, e))); send(&mut r.seats[e.idx()], seat); r.snapshot(e); }
+                for e in [Era::Curator, Era::Archivist] { let seat = json(&ToPlayer::Seat(r.seat(&code, e.idx()))); send(&mut r.seats[e.idx()], seat); r.snapshot(e); }
                 Ok(())
             }
             _ => Ok(()),
@@ -137,18 +199,30 @@ impl Rooms {
         let Some(code) = self.seated.remove(&conn) else { return };
         let Some(r) = self.map.get_mut(&code) else { return };
         r.stamp();
-        if let Some(e) = r.era_of(conn) { r.seats[e.idx()] = None; r.empty = Instant::now(); r.partners(); }
+        if let Some(slot) = r.slot_of(conn) {
+            r.seats[slot] = None;
+            r.empty = Instant::now();
+            if r.began { r.partners(); }
+            else { r.names[slot] = None; r.ready[slot] = false; r.arm(); r.tell_lobby(&code); r.lobby_partners(); }
+        }
     }
     /// About five times a second: run the clocks, compare notes, forget abandoned rooms.
     pub fn tick(&mut self) {
         let mut broken = vec![];
+        let mut starting = vec![];
         for (code, r) in &mut self.map {
-            if !r.began || !r.occupied() { continue; }
+            if !r.began {
+                if r.countdown.is_some_and(|at| Instant::now() >= at) { starting.push(code.clone()); }
+                else if r.left() != r.shown { r.tell_lobby(code); }
+                continue;
+            }
+            if !r.occupied() { continue; }
             let before = [r.seats[0].is_some(), r.seats[1].is_some()];
             if r.apply(Era::Curator, Action::Tick).is_err() { broken.push(code.clone()); continue; }
             if r.check.elapsed() > CHECK { r.check = Instant::now(); let h = fingerprint(&r.game); r.tell(&ToPlayer::Check(h)); }
             if before != [r.seats[0].is_some(), r.seats[1].is_some()] { r.empty = Instant::now(); r.partners(); }
         }
+        for c in starting { let _ = self.start(&c); }
         for c in broken { self.close(&c); }
         let keep = self.keep_empty;
         self.map.retain(|_, r| r.occupied() || r.empty.elapsed() < keep);
@@ -210,6 +284,10 @@ impl Room {
     }
     fn live(&self) -> LiveRoom {
         let g = &self.game;
+        let seat = |i: usize, era: Era| {
+            if self.began { LiveSeat::of(era, self.owner, self.seats[i].is_some()) }
+            else { LiveSeat { era: if i == 0 { "Host" } else { "Guest" }, year: "", role: if self.seats[i].is_some() { "Waiting" } else { "Empty" }, owner: i == 0, present: self.seats[i].is_some() } }
+        };
         LiveRoom {
             id: self.key.chars().take(4).collect::<String>().to_uppercase(),
             status: self.status(),
@@ -221,11 +299,8 @@ impl Room {
             honks: g.goose_honks,
             notes: g.journal[0].len() + g.journal[1].len(),
             items: g.inv[0].len() + g.inv[1].len(),
-            owner: g_owner(self.owner),
-            seats: [
-                LiveSeat::of(Era::Curator, self.owner, self.seats[0].is_some()),
-                LiveSeat::of(Era::Archivist, self.owner, self.seats[1].is_some()),
-            ],
+            owner: if self.began { g_owner(self.owner) } else { "Host" },
+            seats: [seat(0, Era::Curator), seat(1, Era::Archivist)],
         }
     }
 }

@@ -197,11 +197,15 @@ fn enter(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
             });
             c.spawn(theme::text("Two Eras. One Brain Cell.", 1.5, theme::PAPER));
         });
-        c.spawn((Ui::Hint, theme::text(format!("{}  Skip", key_name(&settings)), 0.75, theme::PAPER), Node { position_type: PositionType::Absolute, right: Val::Rem(1.2), top: Val::Rem(0.8), ..default() }));
+        let label = if crate::platform::TOUCH { "Skip".into() } else { format!("Skip  [{}]", key_name(&settings)) };
+        c.spawn((crate::ui::safe_area::SafePad { extra: 10. }, Pickable::IGNORE,
+            Node { position_type: PositionType::Absolute, width: percent(100), justify_content: JustifyContent::End, ..default() }))
+            .with_child((Ui::Hint, theme::button(label), Visibility::Hidden));
+
     });
     commands.insert_resource(Stage { t: 0.0, cue: 0, line: 0, waited: 0.0, held: None, leaving: None, sets, parts: default(), actors, tube, lamp, knob, suns: suns.iter().map(|(e, l)| (e, l.color, l.illuminance)).collect(), ambient: ambient.clone() });
 }
-fn key_name(s: &Settings) -> String { if crate::platform::TOUCH { return "Tap".into(); } format!("{:?}", key_for(Act::SkipCutscene, &s.bindings)).trim_start_matches("Key").to_string() }
+fn key_name(s: &Settings) -> String { format!("{:?}", key_for(Act::SkipCutscene, &s.bindings)).trim_start_matches("Key").to_string() }
 
 fn tube_path() -> Vec<Vec3> {
     let (a, b) = (mouth(Era::Curator), mouth(Era::Archivist));
@@ -234,7 +238,7 @@ fn rig_up(mut st: ResMut<Stage>, names: Query<(Entity, &Name, &Transform), Added
 }
 
 /// Moves the timeline on, fires cues and lines, handles skipping.
-fn advance(time: Res<Time>, mut st: ResMut<Stage>, settings: Res<Settings>, ov: Res<Overlay>, c: Res<Controls>, mouse: Res<ButtonInput<MouseButton>>, pads: Query<&Gamepad>, mut next: ResMut<NextState<AppState>>, mut sfx: MessageWriter<PlaySfx>, mut speak: MessageWriter<Speak>) {
+fn advance(mut pressed: MessageReader<crate::ui::focus::Pressed>, buttons: Query<&Ui>, time: Res<Time>, mut st: ResMut<Stage>, settings: Res<Settings>, ov: Res<Overlay>, c: Res<Controls>, mouse: Res<ButtonInput<MouseButton>>, pads: Query<&Gamepad>, mut next: ResMut<NextState<AppState>>, mut sfx: MessageWriter<PlaySfx>, mut speak: MessageWriter<Speak>) {
     let dt = time.delta_secs();
     if ov.open() { return; }
     if let Some(l) = &mut st.leaving { *l += dt; if *l > 0.3 { next.set(AppState::Playing); } return; }
@@ -245,7 +249,7 @@ fn advance(time: Res<Time>, mut st: ResMut<Stage>, settings: Res<Settings>, ov: 
         if st.actors.keys().any(|a| !st.parts.contains_key(&(*a, "Body".into()))) && st.waited < 6.0 { return; }
     }
     let advance = c.just(Act::Confirm) || mouse.just_pressed(MouseButton::Left) || pads.iter().any(|p| p.just_pressed(GamepadButton::South));
-    let skip = c.just(Act::SkipCutscene) || c.just(Act::Back) || pads.iter().any(|p| p.any_just_pressed([GamepadButton::East, GamepadButton::Start]));
+    let skip = pressed.read().any(|p| matches!(buttons.get(p.0), Ok(Ui::Hint))) || c.just(Act::SkipCutscene) || c.just(Act::Back) || pads.iter().any(|p| p.any_just_pressed([GamepadButton::East, GamepadButton::Start]));
     // While subtitles are held, "confirm" means "next line".
     if st.t > 1.0 && (skip || advance && !settings.hold_subtitles) { st.leaving = Some(0.0); return; }
     let old = st.t;
@@ -441,7 +445,7 @@ fn camera(t: f32, calm: bool, aspect: f32, era: Era) -> (View, f32) {
     (cur, dip.clamp(0.0, 1.0))
 }
 
-fn film(st: Res<Stage>, s: Res<Session>, settings: Res<Settings>, mut rig: ResMut<CamRig>, cam: Query<&Camera, With<MainCam>>, mut ui: Query<(&Ui, &mut Node, Option<&mut BackgroundColor>, Option<&mut TextColor>, Option<&mut Text>, &mut Visibility)>) {
+fn film(st: Res<Stage>, s: Res<Session>, settings: Res<Settings>, mut rig: ResMut<CamRig>, cam: Query<&Camera, With<MainCam>>, mut ui: Query<(&Ui, &mut Node, Option<&mut BackgroundColor>, Option<&mut Text>, &mut Visibility)>) {
     let (t, calm) = (st.t, settings.reduce_motion);
     let aspect = cam.iter().next().and_then(|c| c.logical_viewport_size()).map_or(1.6, |v| v.x / v.y.max(1.0));
     let (v, dip) = camera(t, calm, aspect, s.era);
@@ -452,12 +456,12 @@ fn film(st: Res<Stage>, s: Res<Session>, settings: Res<Settings>, mut rig: ResMu
     let year = 1924 + (70.0 * in_out(t, WIPE, WIPE + 1.2)) as i32;
     let year = if (LEVER..YANK + 0.9).contains(&t) || (54.8..57.3).contains(&t) || (59.4..HOME).contains(&t) { "1924".into() } else if (PULL_BACK + 1.2..PLAQUE).contains(&t) || (ALARM + 0.7..54.8).contains(&t) { "1924  |  1994".into() } else if (PLAQUE..LEVER).contains(&t) || t >= HOME { String::new() } else { year.to_string() };
     let title = smooth(t, TITLE - 0.4, TITLE + 0.1) * (1.0 - smooth(t, END - 1.0, END - 0.2));
-    for (u, mut n, bg, color, text, mut vis) in &mut ui {
+    for (u, mut n, bg, text, mut vis) in &mut ui {
         match u {
             Ui::Top | Ui::Bottom => { let h = percent(bars); if n.height != h { n.height = h; } }
             Ui::Fade => if let Some(mut b) = bg { b.0 = Color::BLACK.with_alpha(black); },
             Ui::Year => if let Some(mut x) = text { if x.0 != year { x.0 = year.clone(); } },
-            Ui::Hint => if let Some(mut c) = color { c.0 = theme::PAPER.with_alpha(0.75 * hold(t, 1.0, HOME, 0.5)); },
+            Ui::Hint => { vis.set_if_neq(if (1.0..HOME).contains(&t) { Visibility::Inherited } else { Visibility::Hidden }); }
             // Unrolls from its centre line.
             Ui::Title => { vis.set_if_neq(if title > 0.0 { Visibility::Inherited } else { Visibility::Hidden }); if let Some(mut b) = bg { b.0 = theme::CARD.with_alpha(0.94 * title); } }
         }

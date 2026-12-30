@@ -16,12 +16,12 @@ fn start(port: u16, config: Config) -> Srv {
 }
 impl Drop for Srv { fn drop(&mut self) { if let Some(rt) = self.rt.take() { rt.shutdown_background(); } } }
 
-struct Bot { ws: WebSocket<MaybeTlsStream<TcpStream>>, game: Option<Game>, seat: Option<Seat>, partner: bool, denied: Option<Deny>, refused: bool, gone: bool, checks: usize, applied: usize }
+struct Bot { ws: WebSocket<MaybeTlsStream<TcpStream>>, game: Option<Game>, seat: Option<Seat>, lobby: Option<Lobby>, partner: bool, denied: Option<Deny>, refused: bool, gone: bool, checks: usize, applied: usize }
 impl Bot {
     fn raw(port: u16) -> Self {
         let (mut ws, _) = tungstenite::connect(if port == PUBLIC { std::env::var("CUTAWAY_SERVER").expect("set CUTAWAY_SERVER") + PATH } else { format!("ws://127.0.0.1:{port}{PATH}") }).unwrap();
         if let Some(s) = match ws.get_mut() { MaybeTlsStream::Plain(s) => Some(s), MaybeTlsStream::Rustls(s) => Some(&mut s.sock), _ => None } { s.set_read_timeout(Some(Duration::from_millis(3))).unwrap(); s.set_nodelay(true).unwrap(); }
-        Self { ws, game: None, seat: None, partner: false, denied: None, refused: false, gone: false, checks: 0, applied: 0 }
+        Self { ws, game: None, seat: None, lobby: None, partner: false, denied: None, refused: false, gone: false, checks: 0, applied: 0 }
     }
     fn new(port: u16) -> Self { let mut b = Self::raw(port); b.send(&ToServer::Hello { version: version() }); b }
     fn send(&mut self, m: &ToServer) { let _ = self.ws.send(Message::text(serde_json::to_string(m).unwrap())); }
@@ -32,6 +32,7 @@ impl Bot {
                     ToPlayer::Refused { version: v } => { assert_eq!(v, version()); self.refused = true; }
                     ToPlayer::Denied(d) => self.denied = Some(d),
                     ToPlayer::Seat(s) => self.seat = Some(s),
+                    ToPlayer::Lobby(l) => self.lobby = Some(l),
                     ToPlayer::Snapshot { game, your_era } => { assert_eq!(self.seat.as_ref().unwrap().era, your_era); self.game = Some(*game); }
                     ToPlayer::Applied(s) => { self.applied += 1; self.game.as_mut().unwrap().apply(&s); }
                     ToPlayer::Check(h) => { assert_eq!(h, fingerprint(self.game.as_ref().unwrap()), "diverged"); self.checks += 1; }
@@ -51,8 +52,8 @@ fn until(what: &str, bots: &mut [&mut Bot], done: impl Fn(&[&mut Bot]) -> bool) 
     let t = Instant::now();
     while !done(bots) { assert!(t.elapsed() < Duration::from_secs(20), "timed out: {what}"); for b in bots.iter_mut() { b.poll(); } }
 }
-fn open(port: u16, seed: u64, era: Era) -> Bot { let mut b = Bot::new(port); b.send(&ToServer::Create { game: Box::new(Game::new(seed)), era }); until("room", &mut [&mut b], |b| b[0].seat.is_some()); b }
-fn enter(port: u16, code: &str) -> Bot { let mut b = Bot::new(port); b.send(&ToServer::Join { code: code.into() }); until("seat", &mut [&mut b], |b| b[0].seat.is_some()); b }
+fn open(port: u16, seed: u64, era: Era) -> Bot { let mut b = Bot::new(port); b.send(&ToServer::Create { game: Box::new(Game::new(seed)), name: "Host".into(), era: Some(era) }); until("room", &mut [&mut b], |b| b[0].seat.is_some()); b }
+fn enter(port: u16, code: &str) -> Bot { let mut b = Bot::new(port); b.send(&ToServer::Join { code: code.into(), name: "Guest".into() }); until("seat", &mut [&mut b], |b| b[0].seat.is_some()); b }
 /// Two seated players in a running game.
 fn pair(port: u16, seed: u64, era: Era) -> (Bot, Bot) {
     let mut a = open(port, seed, era);
@@ -103,10 +104,10 @@ fn play_at(a: &mut Bot, b: &mut Bot, patience: Duration, stop: impl Fn(&Game) ->
     drop(b);
     until("gone", &mut [&mut a], |x| !x[0].partner);
     let mut b = Bot::new(PUBLIC);
-    b.send(&ToServer::Rejoin { seat, game: None });
+    b.send(&ToServer::Rejoin { seat, game: None, name: "Guest".into() });
     until("back", &mut [&mut a, &mut b], |x| x[0].partner && x[1].game.is_some());
     let mut c = Bot::new(PUBLIC);
-    c.send(&ToServer::Join { code: "GOOSE-GOOSE-000".into() });
+    c.send(&ToServer::Join { code: "GOOSE-GOOSE-000".into(), name: "Guest".into() });
     until("denied", &mut [&mut c], |x| x[0].denied == Some(Deny::NoSuchRoom));
     println!("reconnect and wrong code: fine");
 }
@@ -121,7 +122,7 @@ fn play_at(a: &mut Bot, b: &mut Bot, patience: Duration, stop: impl Fn(&Game) ->
     assert_eq!(b.era(), Era::Archivist);
     // With the key the seat is theirs again even though somebody sits there.
     let mut c = Bot::new(s.port);
-    c.send(&ToServer::Rejoin { seat, game: None });
+    c.send(&ToServer::Rejoin { seat, game: None, name: "Guest".into() });
     until("takeover", &mut [&mut a, &mut b, &mut c], |b| b[1].gone && b[2].game.is_some() && b[0].partner);
     play(&mut a, &mut c, |g| g.chapter != Chapter::Study);
 }
@@ -133,7 +134,7 @@ fn play_at(a: &mut Bot, b: &mut Bot, patience: Duration, stop: impl Fn(&Game) ->
     drop(s);
     until("cut off", &mut [&mut a, &mut b], |b| b.iter().all(|b| b.gone));
     let _s = start(port, Config::default());
-    let back = |x: Bot| { let mut n = Bot::new(port); n.send(&ToServer::Rejoin { seat: x.seat.unwrap(), game: x.game.map(Box::new) }); n };
+    let back = |x: Bot| { let mut n = Bot::new(port); n.send(&ToServer::Rejoin { seat: x.seat.unwrap(), game: x.game.map(Box::new), name: "Player".into() }); n };
     let (code, mut a, mut b) = (a.code(), back(a), back(b));
     until("restored", &mut [&mut a, &mut b], |b| b.iter().all(|b| b.game.is_some() && b.partner));
     assert_eq!((a.code(), a.chapter(), a.era(), b.era()), (code, Some(Chapter::Clocktower), Era::Curator, Era::Archivist));
@@ -146,7 +147,7 @@ fn play_at(a: &mut Bot, b: &mut Bot, patience: Duration, stop: impl Fn(&Game) ->
     let t = Instant::now();
     while t.elapsed() < Duration::from_millis(700) { b.poll(); let _ = b.ws.flush(); }
     b.send(&ToServer::Hello { version: version() });
-    b.send(&ToServer::Create { game: Box::new(Game::new(1)), era: Era::Curator });
+    b.send(&ToServer::Create { game: Box::new(Game::new(1)), name: "Host".into(), era: Some(Era::Curator) });
     until("room", &mut [&mut b], |b| b[0].seat.is_some());
 }
 #[test] fn turned_away() {
@@ -156,10 +157,10 @@ fn play_at(a: &mut Bot, b: &mut Bot, patience: Duration, stop: impl Fn(&Game) ->
     until("refused", &mut [&mut old], |b| b[0].refused && b[0].gone);
     let (mut a, _b) = pair(s.port, 1, Era::Curator);
     let ask = |m: ToServer, want: Deny| { let mut c = Bot::new(s.port); c.send(&m); until("denied", &mut [&mut c], |b| b[0].denied.is_some()); assert_eq!(c.denied, Some(want)); };
-    ask(ToServer::Join { code: a.code() }, Deny::Full);
-    ask(ToServer::Join { code: "GOOSE-GOOSE-000".into() }, Deny::NoSuchRoom);
-    ask(ToServer::Create { game: Box::new(Game::new(2)), era: Era::Curator }, Deny::ServerFull);
-    ask(ToServer::Rejoin { seat: Seat { key: "0".repeat(32), ..a.seat.clone().unwrap() }, game: None }, Deny::NoSuchRoom);
+    ask(ToServer::Join { code: a.code(), name: "Guest".into() }, Deny::Full);
+    ask(ToServer::Join { code: "GOOSE-GOOSE-000".into(), name: "Guest".into() }, Deny::NoSuchRoom);
+    ask(ToServer::Create { game: Box::new(Game::new(2)), name: "Host".into(), era: Some(Era::Curator) }, Deny::ServerFull);
+    ask(ToServer::Rejoin { seat: Seat { key: "0".repeat(32), ..a.seat.clone().unwrap() }, game: None, name: "Host".into() }, Deny::NoSuchRoom);
     a.poll();
     assert!(a.partner && !a.gone);
 }
@@ -191,7 +192,7 @@ fn play_at(a: &mut Bot, b: &mut Bot, patience: Duration, stop: impl Fn(&Game) ->
         for _ in 0..12 { let i = digits[r.below(digits.len())]; t[i] = b'0' + r.below(10) as u8; }
         let Ok(game) = serde_json::from_slice::<Game>(&t) else { continue };
         let mut c = Bot::new(s.port);
-        c.send(&ToServer::Create { game: Box::new(game), era: Era::Archivist });
+        c.send(&ToServer::Create { game: Box::new(game), name: "Host".into(), era: Some(Era::Archivist) });
         c.send(&ToServer::Begin);
         for i in 0..12u8 { c.send(&ToServer::Intent(Action::Click(PropId::VaultKey(i)))); c.send(&ToServer::Intent(Action::Click(PropId::Board(i)))); }
     }
@@ -205,14 +206,35 @@ fn play_at(a: &mut Bot, b: &mut Bot, patience: Duration, stop: impl Fn(&Game) ->
     drop((a, b));
     std::thread::sleep(Duration::from_millis(1000));
     let mut a = Bot::new(s.port);
-    a.send(&ToServer::Rejoin { seat, game: None });
+    a.send(&ToServer::Rejoin { seat, game: None, name: "Host".into() });
     until("back", &mut [&mut a], |b| b[0].game.is_some());
     assert!(a.game.as_ref().unwrap().now < now + 900, "time passed while nobody was there");
     drop(a);
     std::thread::sleep(Duration::from_millis(2200));
     let mut c = Bot::new(s.port);
-    c.send(&ToServer::Join { code });
+    c.send(&ToServer::Join { code, name: "Guest".into() });
     until("forgotten", &mut [&mut c], |b| b[0].denied == Some(Deny::NoSuchRoom));
+}
+#[test] fn ready_countdown_starts_and_can_stop() {
+    let s = start(0, Config::default());
+    let mut a = Bot::new(s.port);
+    a.send(&ToServer::Create { game: Box::new(Game::new(4)), name: "Ada".into(), era: None });
+    until("room", &mut [&mut a], |b| b[0].lobby.is_some());
+    assert_eq!(a.lobby.as_ref().unwrap().names[0].as_deref(), Some("Ada"));
+    a.send(&ToServer::Setup { seed: 19, relaxed: true });
+    until("setup", &mut [&mut a], |b| b[0].lobby.as_ref().is_some_and(|l| l.seed == 19 && l.relaxed));
+    let mut b = enter(s.port, &a.code());
+    until("guest named", &mut [&mut a, &mut b], |b| b[0].lobby.as_ref().is_some_and(|l| l.names[1].as_deref() == Some("Guest")));
+    a.send(&ToServer::Ready(true));
+    b.send(&ToServer::Ready(true));
+    until("countdown", &mut [&mut a, &mut b], |b| b.iter().all(|b| b.lobby.as_ref().is_some_and(|l| l.countdown.is_some())));
+    a.send(&ToServer::Ready(false));
+    until("stopped", &mut [&mut a, &mut b], |b| b.iter().all(|b| b.game.is_none() && b.lobby.as_ref().is_some_and(|l| l.countdown.is_none())));
+    a.send(&ToServer::Ready(true));
+    until("start", &mut [&mut a, &mut b], |b| b.iter().all(|b| b.game.is_some()));
+    assert_ne!(a.era(), b.era());
+    assert_eq!(a.game.as_ref().unwrap().seed, 19);
+    assert!(a.game.as_ref().unwrap().relaxed);
 }
 
 fn http_get(port: u16, path: &str) -> String {

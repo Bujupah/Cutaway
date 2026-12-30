@@ -39,6 +39,8 @@ impl WallSide { /// Inward-facing normal.
 #[derive(Component)] pub struct RoomRoot(pub Era);
 /// Clicking this entity or any descendant interacts with `id`.
 #[derive(Component, Clone, Copy, Debug)] pub struct PropTag { pub era: Era, pub id: PropId }
+/// Visual mesh group. The board supplies separate square and piece hit targets.
+#[derive(Component)] pub struct BoardPiece;
 /// Wall slab that sinks to a dado rail while it faces the camera.
 #[derive(Component)] pub struct WallSlab(pub WallSide);
 /// Everything mounted on a wall; hidden while that wall is sunk.

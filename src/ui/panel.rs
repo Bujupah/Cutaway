@@ -21,9 +21,9 @@ struct Open { key: Option<(PropId, Era)>, root: Option<Entity>, body: Option<Ent
     Plastic, /// cyanotype
     Blueprint }
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Sty { small: bool, stuff: Stuff, id: PropId, era: Era, hc: bool, ink: Color, soft: Color, accent: Color, line: Color, tile: Color }
+struct Sty { small: bool, narrow: bool, stuff: Stuff, id: PropId, era: Era, hc: bool, ink: Color, soft: Color, accent: Color, line: Color, tile: Color }
 impl Sty {
-    fn new(id: PropId, era: Era, hc: bool, small: bool) -> Self {
+    fn new(id: PropId, era: Era, hc: bool, layout: theme::Layout) -> Self {
         let stuff = if id == PropId::Blueprint { Stuff::Blueprint } else if era == Era::Curator { Stuff::Museum } else { Stuff::Plastic };
         let [ink, soft, accent, line, tile] = match (hc, stuff) {
             (true, Stuff::Museum) => [0x000000, 0x000000, 0x000000, 0x000000, 0xFFFFFF],
@@ -32,7 +32,7 @@ impl Sty {
             (_, Stuff::Plastic) => [0xD9F3E0, 0x9CC7AC, 0x86F2A8, 0x3E6B58, 0x16261F],
             (_, Stuff::Blueprint) => [0xF0F7FF, 0xBCD6F2, 0xFFFFFF, 0x7FA8D6, 0x1B4A80],
         }.map(hex);
-        Self { small, stuff, id, era, hc, ink, soft, accent, line, tile }
+        Self { small: layout.compact, narrow: layout.narrow, stuff, id, era, hc, ink, soft, accent, line, tile }
     }
 }
 
@@ -41,7 +41,7 @@ pub fn plugin(app: &mut App) {
 }
 
 fn input(open: Res<Open>, keys: Res<ButtonInput<KeyCode>>, mut c: ResMut<Controls>, mut pressed: MessageReader<Pressed>, focus: Res<InputFocus>,
-    closes: Query<(), With<CloseBtn>>, submits: Query<(), With<Submit>>, choices: Query<&Choice>, mut fields: Query<(Entity, &mut EditableText)>, mut ov: ResMut<Overlay>, mut out: MessageWriter<Intent>) {
+    closes: Query<(), With<CloseBtn>>, submits: Query<(), With<Submit>>, choices: Query<&Choice>, mut fields: Query<(Entity, &mut EditableText)>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, mut out: MessageWriter<Intent>) {
     let Some((id, era)) = open.key else { pressed.clear(); return };
     if *ov != Overlay::Panel(id) { pressed.clear(); return; }
     let mut close = c.just(Act::Back);
@@ -64,29 +64,29 @@ fn input(open: Res<Open>, keys: Res<ButtonInput<KeyCode>>, mut c: ResMut<Control
         if !s.trim().is_empty() { out.write(Intent { era, action: Action::Text(id, s.trim().into()) }); }
         t.queue_edit(bevy::text::TextEdit::SelectAll);
     }
-    if close { *ov = Overlay::None; c.just.remove(&Act::Back); }
+    if close { stack.pop(&mut ov); c.just.remove(&Act::Back); }
 }
 
-fn sync(screen: Res<theme::Compact>, mut commands: Commands, time: Res<Time<Real>>, s: Res<Session>, mut ov: ResMut<Overlay>, mut open: ResMut<Open>, icons: Res<GlyphIcons>, mut focus: ResMut<InputFocus>, mut texts: Query<&mut Text>, look: Res<Look>, kids: Query<&Children>) {
+fn sync(screen: Res<theme::Layout>, mut commands: Commands, time: Res<Time<Real>>, s: Res<Session>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, mut open: ResMut<Open>, icons: Res<GlyphIcons>, mut focus: ResMut<InputFocus>, mut texts: Query<&mut Text>, look: Res<Look>, kids: Query<&Children>) {
     let want = if let Overlay::Panel(id) = *ov { Some((id, s.era)) } else { None };
     if want != open.key {
         if let Some(r) = open.root.take() { commands.entity(r).try_despawn(); focus.clear(); }
         *open = Open::default();
         let Some((id, era)) = want else { return };
-        let Some(p) = s.game.panel(era, id) else { *ov = Overlay::None; return };
+        let Some(p) = s.game.panel(era, id) else { stack.pop(&mut ov); return };
         open.key = want;
-        build(&mut commands, &mut open, p, &icons, &mut focus, Sty::new(id, era, look.contrast, screen.0));
+        build(&mut commands, &mut open, p, &icons, &mut focus, Sty::new(id, era, look.contrast, *screen));
         return;
     }
     let Some((id, era)) = open.key else { return };
-    if open.sty.is_some_and(|x| x.hc != look.contrast || (x.small != screen.0 && id != PropId::Terminal)) { open.key = None; return; }
-    let Some(p) = s.game.panel(era, id) else { open.gone += time.delta_secs(); if open.gone > LINGER { *ov = Overlay::None; } return };
+    if open.sty.is_some_and(|x| x.hc != look.contrast || ((x.small != screen.compact || x.narrow != screen.narrow) && id != PropId::Terminal)) { open.key = None; return; }
+    let Some(p) = s.game.panel(era, id) else { open.gone += time.delta_secs(); if open.gone > LINGER { stack.pop(&mut ov); } return };
     open.gone = 0.0;
     if p == open.shown { return; }
     // The chalk pad remains usable after the puzzle. Close the solved layer
     // before a repeated tap can hit a newly exposed stamp.
     if id == PropId::Blueprint && !s.game.active(era, id) && p.title != open.shown.title {
-        *ov = Overlay::None;
+        stack.pop(&mut ov);
         return;
     }
     if p.title != open.shown.title && let Some(mut t) = open.title.and_then(|t| texts.get_mut(t).ok()) { t.0 = clean(&heading(&p.title, open.sty)); }
@@ -122,7 +122,7 @@ fn number(p: &Panel, row: usize, b: &PButton) -> Option<usize> {
 }
 
 fn build(commands: &mut Commands, open: &mut Open, p: Panel, icons: &GlyphIcons, focus: &mut InputFocus, sty: Sty) {
-    let root = commands.spawn((theme::overlay_root(), DespawnOnExit(AppState::Playing))).observe(|ev: On<PointerClick>, mut ov: ResMut<Overlay>| if ev.original_event_target() == ev.entity && matches!(*ov, Overlay::Panel(_)) { *ov = Overlay::None; }).id();
+    let root = commands.spawn((theme::overlay_root(), DespawnOnExit(AppState::Playing))).observe(|ev: On<PointerClick>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>| if ev.original_event_target() == ev.entity && matches!(*ov, Overlay::Panel(_)) { stack.pop(&mut ov); }).id();
     let abs = |inset: f32| Node { position_type: PositionType::Absolute, left: Val::Rem(inset), right: Val::Rem(inset), top: Val::Rem(inset), bottom: Val::Rem(inset), ..default() };
     let (radius, border) = match sty.stuff { Stuff::Museum => (corners(1.9, 1.2), 5.0), Stuff::Plastic => (corners(1.2, 1.0), 3.0), Stuff::Blueprint => (corners(0.25, 0.25), 3.0) };
     let (fill, edge, line) = match (sty.hc, sty.stuff) {
@@ -133,9 +133,9 @@ fn build(commands: &mut Commands, open: &mut Open, p: Panel, icons: &GlyphIcons,
         (_, Stuff::Blueprint) => (fade(hex(0x21588F), hex(0x163F70)), fade(hex(0xEAF3FF), hex(0xBCD6F2)), Color::WHITE),
     };
     // Use landscape width for choices so a full dial can sit in one row.
-    let width = if sty.small { 48.0 } else { 37.0 };
-    let pad = if sty.stuff == Stuff::Plastic { 0.9 } else if sty.small { 1.0 } else { 1.5 };
-    let card = commands.spawn((theme::PopIn::default(), Node { width: Val::Rem(width), max_width: percent(if sty.small { 88 } else { 94 }), max_height: percent(94), flex_direction: FlexDirection::Column, row_gap: Val::Rem(if sty.small { 0.45 } else { 0.8 }), padding: UiRect::all(Val::Rem(pad)), border: UiRect::all(px(border)), border_radius: radius, ..default() },
+    let width = if sty.small || matches!(sty.id, PropId::WallClock | PropId::Blueprint) { 46.0 } else { 37.0 };
+    let pad = if sty.small { 0.75 } else if sty.stuff == Stuff::Plastic { 0.9 } else { 1.35 };
+    let card = commands.spawn((theme::PopIn::default(), Node { width: Val::Rem(width), max_width: percent(100), max_height: percent(100), flex_direction: FlexDirection::Column, row_gap: Val::Rem(if sty.small { 0.27 } else { 0.65 }), padding: UiRect::all(Val::Rem(pad)), border: UiRect::all(px(border)), border_radius: radius, overflow: Overflow::clip(), flex_shrink: 1.0, min_height: px(0), ..default() },
         BackgroundGradient(vec![fill]), BorderColor::all(line), BorderGradient(vec![edge]), BoxShadow(vec![shadow(Color::BLACK.with_alpha(0.5), 14.0, -4.0, 34.0), shadow(Color::BLACK.with_alpha(0.55), 2.0, 1.0, 0.0)]))).id();
     commands.entity(root).add_child(card);
     if sty.stuff != Stuff::Plastic {
@@ -154,7 +154,7 @@ fn build(commands: &mut Commands, open: &mut Open, p: Panel, icons: &GlyphIcons,
     let close = commands.spawn((Btn::default(), BtnSkin::era(sty.era), Node { min_width: Val::Rem(3.0), padding: UiRect::all(Val::Rem(0.35)), ..theme::btn_node() }, BorderColor::DEFAULT, CloseBtn, FocusLast, theme::Tip(if crate::platform::TOUCH { "Close" } else { "Close (Esc)" }.into()))).with_child(theme::icon(icons.get(Glyph::Cross), 1.2, sty.ink)).id();
     commands.entity(head).add_children(&[title, year, close]);
     commands.entity(card).add_child(head);
-    let body = commands.spawn((Node { flex_direction: FlexDirection::Column, row_gap: Val::Rem(if sty.small { 0.5 } else { 0.95 }), min_height: px(0), flex_shrink: 1.0, overflow: Overflow::scroll_y(), padding: if sty.stuff == Stuff::Plastic { UiRect::all(Val::Rem(1.0)) } else { UiRect::axes(Val::Rem(0.5), Val::Rem(0.5)) }, border: UiRect::all(px(if sty.stuff == Stuff::Plastic { 3 } else { 0 })), border_radius: corners(0.7, 0.55), ..default() }, ScrollArea, theme::Thumbed(sty.line))).id();
+    let body = commands.spawn((Node { row_gap: Val::Rem(if sty.small { 0.3 } else { 0.8 }), padding: if sty.small { UiRect::axes(px(10), px(5)) } else if sty.stuff == Stuff::Plastic { UiRect::all(Val::Rem(1.0)) } else { UiRect::axes(Val::Rem(0.5), Val::Rem(0.5)) }, border: UiRect::all(px(if sty.stuff == Stuff::Plastic { 3 } else { 0 })), border_radius: corners(0.7, 0.55), ..theme::card_body_fit() }, ScrollArea, theme::Thumbed(sty.line))).id();
     if sty.stuff == Stuff::Plastic {
         // The LCD sits in a recess: dark lip above, light lip below.
         commands.entity(body).insert((BackgroundColor(if sty.hc { Color::BLACK } else { hex(0x0E1814) }), BorderColor::all(sty.line), BorderGradient(vec![if sty.hc { fade(Color::WHITE, Color::WHITE) } else { fade(hex(0x5E5A50), hex(0xF1EDE1)) }])));
@@ -172,8 +172,8 @@ fn wrap_row() -> Node { Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Rem(0
 
 /// Contents of a choice button.
 fn face(commands: &mut Commands, e: Entity, b: &PButton, icons: &GlyphIcons, sty: Sty, num: Option<usize>) {
-    if let Some(g) = b.glyph { commands.entity(e).with_child(theme::icon(icons.get(g), 2.5, sty.ink)); }
-    if !b.label.is_empty() { commands.entity(e).with_child(theme::text(b.label.clone(), if b.glyph.is_some() { 0.8 } else { 0.95 }, sty.ink)); }
+    if let Some(g) = b.glyph { commands.entity(e).with_child(theme::icon(icons.get(g), if sty.small { 1.8 } else { 2.3 }, sty.ink)); }
+    if !b.label.is_empty() { commands.entity(e).with_child((theme::text(b.label.clone(), if b.glyph.is_some() || sty.small { 0.8 } else { 0.95 }, sty.ink), TextLayout::justify(Justify::Center))); }
     if let Some(n) = num {
         let (bg, fg) = if sty.hc { (Color::BLACK, Color::WHITE) } else { (hex(0x15110E), hex(0xFFE9A8)) };
         let chip = commands.spawn((Badge, Visibility::Hidden, Node { position_type: PositionType::Absolute, top: Val::Rem(-0.55), left: Val::Rem(-0.45), padding: UiRect::axes(Val::Rem(0.3), Val::Rem(0.02)), border: UiRect::all(px(1)), border_radius: corners(0.3, 0.3), ..default() }, BackgroundColor(bg), BorderColor::all(fg), Pickable::IGNORE))
@@ -233,28 +233,41 @@ fn row(commands: &mut Commands, item: &PItem, icons: &GlyphIcons, focus: &mut In
         }
         PItem::Glyphs(cells) => {
             let long = cells.iter().any(|c| c.caption.len() > 16) && cells.len() == 1;
-            let inline = compact || long;
-            let r = commands.spawn(Node { justify_content: if inline { JustifyContent::FlexStart } else { JustifyContent::Center }, row_gap: Val::Rem(0.5), column_gap: Val::Rem(0.6), ..wrap_row() }).id();
+            let inline = compact || long || (sty.small && cells.len() == 1);
+            let r = commands.spawn(Node { justify_content: JustifyContent::Center, row_gap: Val::Rem(0.5), column_gap: Val::Rem(0.6), ..wrap_row() }).id();
             for g in cells {
                 let quiet = sty.soft.with_alpha(if sty.hc { 1.0 } else { 0.55 });
-                let c = commands.spawn((Node { flex_direction: if inline { FlexDirection::Row } else { FlexDirection::Column }, align_items: AlignItems::Center, column_gap: Val::Rem(0.6), row_gap: Val::Rem(0.35), padding: if inline { UiRect::axes(Val::Rem(0.6), Val::Rem(0.3)) } else { UiRect::axes(Val::Rem(0.7), Val::Rem(0.55)) }, min_width: Val::Rem(if inline { 8.0 } else { 6.2 }), flex_grow: if long { 1.0 } else { 0.0 }, border: UiRect::all(px(if g.lit { 2 } else { 1 })), border_radius: corners(0.6, 0.45), ..default() },
+                let c = commands.spawn((Node { flex_direction: if inline { FlexDirection::Row } else { FlexDirection::Column }, align_items: AlignItems::Center, column_gap: Val::Rem(0.6), row_gap: Val::Rem(0.35), padding: if sty.small { UiRect::axes(px(7), px(4)) } else if inline { UiRect::axes(Val::Rem(0.6), Val::Rem(0.3)) } else { UiRect::axes(Val::Rem(0.7), Val::Rem(0.55)) }, min_width: Val::Rem(if inline { 7.0 } else if sty.small { 3.5 } else { 6.2 }), flex_grow: if long { 1.0 } else { 0.0 }, border: UiRect::all(px(if g.lit { 2 } else { 1 })), border_radius: corners(0.6, 0.45), ..default() },
                     BorderColor::all(if g.lit { sty.line } else { sty.line.with_alpha(0.5) }), BackgroundColor(if g.lit { sty.tile } else { Color::NONE }))).id();
-                let i = commands.spawn((theme::icon(icons.get(g.glyph), if inline { 1.8 } else { 3.0 }, if g.lit { sty.ink } else { quiet }), UiTransform::from_rotation(Rot2::degrees(g.rot)))).id();
-                let t = commands.spawn((theme::text(g.caption.clone(), if inline { 0.9 } else { 0.8 }, if g.lit { sty.ink } else { sty.soft }), if inline { TextLayout::default() } else { TextLayout::no_wrap() }, Node { min_width: if inline { px(0) } else { Val::Auto }, ..default() })).id();
+                let i = commands.spawn((theme::icon(icons.get(g.glyph), if sty.small { 1.65 } else if inline { 1.8 } else { 2.6 }, if g.lit { sty.ink } else { quiet }), UiTransform::from_rotation(Rot2::degrees(g.rot)))).id();
+                let t = commands.spawn((theme::text(g.caption.clone(), if inline { 0.9 } else { 0.8 }, if g.lit { sty.ink } else { sty.soft }), TextLayout::justify(Justify::Center), Node { min_width: if inline { px(0) } else { Val::Auto }, ..default() })).id();
                 commands.entity(c).add_children(&[i, t]);
                 commands.entity(r).add_child(c);
             }
             r
         }
         PItem::Buttons(bs) => {
-            let stack = bs.iter().any(|b| b.glyph.is_none() && b.label.len() > 16);
-            let tiles = bs.iter().any(|b| b.glyph.is_some());
-            let gap = Val::Rem(if sty.small { 0.45 } else { 0.8 });
-            let tile_width = if sty.small && bs.len() > 4 { 4.7 } else { 6.4 };
-            // Room for focus rings and key lips inside the scrolling body.
-            let r = commands.spawn(Node { flex_direction: if stack { FlexDirection::Column } else { FlexDirection::Row }, flex_wrap: if stack { FlexWrap::NoWrap } else { FlexWrap::Wrap }, padding: UiRect::axes(Val::Rem(0.4), Val::Rem(0.45)), column_gap: gap, row_gap: gap, ..wrap_row() }).id();
-            for b in bs {
-                let node = Node { flex_direction: if stack { FlexDirection::Row } else { FlexDirection::Column }, row_gap: Val::Rem(0.25), justify_content: if stack { JustifyContent::FlexStart } else { JustifyContent::Center }, min_width: Val::Rem(if tiles { tile_width } else { 4.0 }), padding: if sty.small { UiRect::axes(Val::Rem(0.35), Val::Rem(0.35)) } else { theme::btn_node().padding }, min_height: Val::Rem(if tiles { 4.9 } else { 2.4 }), flex_shrink: if stack { 0.0 } else { 1.0 }, ..theme::btn_node() };
+            // Equal cells prevent a selected symbol or a longer caption moving the
+            // neighbouring targets. Match the blueprint's two rows of four stamps.
+            let stamps = sty.id == PropId::Blueprint && bs.len() == 8;
+            let tiles = !stamps && bs.iter().any(|b| b.glyph.is_some());
+            let count = bs.len().max(1) as u16;
+            let long = bs.iter().any(|b| b.label.len() > 16);
+            let cols = if stamps { 4 } else if long { 1 }
+                else if sty.narrow { count.min(if tiles { 3 } else { 2 }) } else { count };
+            let r = commands.spawn(Node {
+                padding: UiRect::all(px(6)), align_self: AlignSelf::Center, width: percent(100),
+                max_width: rem(if stamps { 23. } else if long { 34. } else { cols as f32 * 8. }),
+                ..theme::grid(cols, if sty.small { 6. } else { 10. })
+            }).id();
+            for (i, b) in bs.iter().enumerate() {
+                let full = i + 1 == bs.len() && count % cols == 1;
+                let node = Node {
+                    grid_column: GridPlacement::span(if full { cols } else { 1 }),
+                    flex_direction: if tiles && !long { FlexDirection::Column } else { FlexDirection::Row },
+                    row_gap: px(3), padding: UiRect::all(px(if sty.small { 4 } else { 7 })),
+                    ..theme::btn_node()
+                };
                 let e = commands.spawn((Btn { disabled: false, on: b.on }, Choice(b.id), BtnSkin::era(sty.era), node, BorderColor::DEFAULT)).id();
                 face(commands, e, b, icons, sty, num(b));
                 commands.entity(r).add_child(e);

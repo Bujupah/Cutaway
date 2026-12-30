@@ -409,7 +409,7 @@ fn chess(k: &mut Kit) {
                 // invisible body so that clicking a tall piece means its own square, not the one behind
                 let hit = k.cube_b(vec3(0.42, 0.8, 0.42), 0.02, vec3(0.0, 0.45, 0.0), Mat::new(0).alpha(0.0));
                 k.commands.entity(hit).insert(NotShadowCaster);
-                k.show(hit, move |g| g.tower.selected[1].is_none() && g.tower.white.iter().chain(&g.tower.black).any(|p| p.1 == sq));
+                k.show(hit, move |g| g.tower.selected[1].is_none() && g.tower.white.iter().any(|p| p.1 == sq));
                 // With a piece in hand the tall handles would hide the squares behind them; own pieces keep a low one.
                 let low = k.cube_b(vec3(0.42, 0.24, 0.42), 0.02, vec3(0.0, 0.17, 0.0), Mat::new(0).alpha(0.0));
                 k.commands.entity(low).insert(NotShadowCaster);
@@ -419,6 +419,7 @@ fn chess(k: &mut Kit) {
         for kind in [Glyph::Rook, Glyph::Bishop, Glyph::Knight] { for white in [true, false] {
             let pos = move |g: &Game| if white { &g.tower.white } else { &g.tower.black }.iter().find(|p| p.0 == kind).map_or(12, |p| p.1);
             let e = k.group(vec3(-2.0 * SQ, 0.85, -2.0 * SQ));
+            k.commands.entity(e).insert(BoardPiece);
             k.anim(e, Anim::Move(Vec3::X * SQ), move |g| (pos(g) % 5) as f32);
             k.anim(e, Anim::Move(Vec3::Z * SQ), move |g| (pos(g) / 5) as f32);
             k.anim(e, Anim::Move(Vec3::Y * 0.22), move |g| b2f(white && g.tower.selected[1] == Some(pos(g))));

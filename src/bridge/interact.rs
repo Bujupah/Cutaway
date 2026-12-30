@@ -36,7 +36,7 @@ fn setup(mut commands: Commands, mut mats: ResMut<Assets<StandardMaterial>>) {
 }
 
 /// First prop along the ray. Decoration only blocks when it stands well in front of the prop.
-fn pick(mouse: Res<Mouse>, s: Res<Session>, cam: Query<(&Camera, &GlobalTransform), With<MainCam>>, mut ray: MeshRayCast, tags: Query<&PropTag>, parents: Query<&ChildOf>, skip: Query<(), With<Overlaid>>, mut last: Local<Option<Vec2>>, mut h: ResMut<Hover>) {
+fn pick(mouse: Res<Mouse>, s: Res<Session>, cam: Query<(&Camera, &GlobalTransform), With<MainCam>>, mut ray: MeshRayCast, pieces: Query<(), With<BoardPiece>>, tags: Query<&PropTag>, parents: Query<&ChildOf>, skip: Query<(), With<Overlaid>>, mut last: Local<Option<Vec2>>, mut h: ResMut<Hover>) {
     if let Some((e, _)) = h.prop { if tags.get(e).is_ok_and(|t| t.era == s.era) == false { *h = Hover::default(); } }
     let moved = mouse.pos != *last; *last = mouse.pos;
     if h.keys && (!moved || !mouse.world) { return; }
@@ -46,23 +46,27 @@ fn pick(mouse: Res<Mouse>, s: Res<Session>, cam: Query<(&Camera, &GlobalTransfor
     let Ok(r) = cam.viewport_to_world(gt, pos) else { return };
     let filter = |e: Entity| !skip.contains(e);
     let hits = ray.cast_ray(r, &MeshRayCastSettings { visibility: RayCastVisibility::VisibleInView, filter: &filter, early_exit_test: &|_| false });
-    let front = hits.first().map(|x| x.1.distance);
+    // Board squares own the hit boxes. Decorative pieces, including the
+    // transparent pieces from the other era, can rise in front of them.
+    let board = s.game.chapter == Chapter::Clocktower;
+    let mut front = None;
     h.point = hits.first().map(|x| x.1.point);
     for (e, hit) in hits {
-        if hit.distance - front.unwrap_or(0.0) > 1.2 { break; }
+        if board && parents.iter_ancestors(*e).any(|a| pieces.contains(a)) { continue; }
+        if hit.distance - *front.get_or_insert(hit.distance) > 1.2 { break; }
         let tag = std::iter::once(*e).chain(parents.iter_ancestors(*e)).find_map(|a| tags.get(a).ok().map(|t| (a, *t)));
         if let Some((a, t)) = tag { if t.era == s.era { h.prop = Some((a, t.id)); h.point = Some(hit.point); } break; }
     }
 }
 
-pub fn activate(mouse: Res<Mouse>, mut c: ResMut<Controls>, h: Res<Hover>, s: Res<Session>, state: Res<State<AppState>>, mut ov: ResMut<Overlay>, mut out: MessageWriter<Intent>, tf: Query<&Transform>, mut commands: Commands) {
+pub fn activate(mouse: Res<Mouse>, mut c: ResMut<Controls>, h: Res<Hover>, s: Res<Session>, state: Res<State<AppState>>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, mut out: MessageWriter<Intent>, tf: Query<&Transform>, mut commands: Commands) {
     if *state.get() != AppState::Playing || ov.open() { return; }
     let Some((e, id)) = h.prop else { return };
     let (go, alt) = (mouse.click[0] && !h.keys || h.keys && c.take(Act::Confirm), mouse.click[1] && !h.keys || c.take(Act::AltConfirm));
     if !(go || alt) { return; }
     if let Ok(t) = tf.get(e) { commands.entity(e).insert(Bounce { t: 0.0, saved: *t }); }
     if alt { out.write(Intent { era: s.era, action: Action::Alt(id) }); }
-    else if s.game.panel(s.era, id).is_some() { *ov = Overlay::Panel(id); }
+    else if s.game.panel(s.era, id).is_some() { stack.push(&mut ov, Overlay::Panel(id)); }
     else { out.write(Intent { era: s.era, action: Action::Click(id) }); }
 }
 

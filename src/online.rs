@@ -3,9 +3,10 @@
 //!
 //! The socket lives on its own thread. Lost connections are retried with our copy of the game, from which the server can
 //! rebuild the room if it was restarted meanwhile.
-use crate::core::{AppState, Authoritative, Flow, Intent, Mode, Overlay, Session, StartGame};
+use crate::core::{AppState, Authoritative, Flow, Intent, Mode, Overlay, OverlayStack, Session, StartGame};
 use crate::net::{NetCmd, NetSet, NetStatus};
-use crate::sim::{Chapter, Era, Game, wire::{PATH, Seat, ToPlayer, ToServer, fingerprint, sanitize, version}};
+use crate::settings::Settings;
+use crate::sim::{Chapter, Era, Game, wire::{Lobby, PATH, Seat, ToPlayer, ToServer, clean_name, fingerprint, sanitize, version}};
 use bevy::prelude::*;
 use std::{collections::VecDeque, sync::{Mutex, mpsc}};
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,8 +34,8 @@ const INTRO_MS: u64 = 5000;
 
 #[derive(Message, Clone, Debug)]
 pub enum RoomCmd { /// open a room on the server
-    Create { game: Box<Game>, era: Era }, Join { code: String }, /// owner: leave the lobby
-    Begin, /// after the finale
+    Create { game: Box<Game>, era: Option<Era> }, Join { code: String }, /// owner: leave the lobby
+    Begin, Ready(bool), Setup { seed: u64, relaxed: bool }, /// after the finale
     Again { game: Box<Game>, era: Era } }
 
 enum Event { Open, Got(Box<ToPlayer>), Lost(&'static str) }
@@ -44,7 +45,8 @@ struct Link { out: mpsc::Sender<ToServer>, events: Mutex<mpsc::Receiver<Event>> 
 #[derive(Resource)] pub struct Server(pub String);
 #[derive(Resource, Default)]
 pub struct Online { link: Option<Link>, /// what to say after connecting for the first time
-    first: Option<ToServer>, seat: Option<Seat>, inbox: VecDeque<Event>, open: bool, linked: bool, synced: bool, resyncing: bool, entered: bool, lost: f32, retry: f32, waited: f32 }
+    first: Option<ToServer>, seat: Option<Seat>, /// waiting room, until the game starts
+    pub lobby: Option<Lobby>, inbox: VecDeque<Event>, open: bool, linked: bool, synced: bool, resyncing: bool, entered: bool, lost: f32, retry: f32, waited: f32 }
 impl Online {
     pub fn in_room(&self) -> bool { self.seat.is_some() }
     fn busy(&self) -> bool { self.link.is_some() || self.seat.is_some() || self.first.is_some() }
@@ -55,7 +57,12 @@ impl Online {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_message::<RoomCmd>().init_resource::<Online>().insert_resource(Server(server_url())).add_systems(Update, (commands, run).chain().in_set(Flow::Net).after(NetSet));
+    app.add_message::<RoomCmd>().init_resource::<Online>().insert_resource(Server(server_url())).add_systems(Startup, demo_lobby).add_systems(Update, (commands, run).chain().in_set(Flow::Net).after(NetSet));
+}
+/// Screenshot fixture for the waiting room. Never used by a real player.
+fn demo_lobby(mut o: ResMut<Online>) {
+    if std::env::var_os("CUTAWAY_LOBBY").is_none() { return; }
+    o.lobby = Some(Lobby { code: "GOOSE-VALVE-427".into(), you: 0, host: true, names: [Some("Ada".into()), Some("Ben".into())], ready: [false, true], seed: 12, relaxed: false, countdown: Some(2), continued: false });
 }
 
 /// The public server (server/README.md).
@@ -80,30 +87,33 @@ fn page_server() -> Option<String> {
     Some(format!("{proto}://{host}{PATH}"))
 }
 
-fn commands(mut net: MessageReader<NetCmd>, mut cmds: MessageReader<RoomCmd>, mut o: ResMut<Online>, mut s: ResMut<Session>, mut status: ResMut<NetStatus>, state: Res<State<AppState>>) {
+fn commands(mut net: MessageReader<NetCmd>, mut cmds: MessageReader<RoomCmd>, mut o: ResMut<Online>, mut s: ResMut<Session>, mut status: ResMut<NetStatus>, state: Res<State<AppState>>, set: Res<Settings>) {
     // Any other use of the network, and leaving the game, ends ours. net.rs has already set the status in the first case.
     let other = net.read().count() > 0;
     let here = *state.get() != AppState::Menu && s.mode == Mode::Join;
     if o.synced && here { o.entered = true; }
     let left = o.entered && !here;
     if (other || left) && o.busy() { *o = default(); s.owner = false; s.partner = false; if left { *status = NetStatus::Offline; } }
+    let name = clean_name(&set.username);
     for c in cmds.read() {
         match c.clone() {
-            RoomCmd::Create { game, era } => { *o = Online { first: Some(ToServer::Create { game, era }), ..default() }; *status = NetStatus::Connecting; }
-            RoomCmd::Join { code } => { *o = Online { first: Some(ToServer::Join { code }), ..default() }; *status = NetStatus::Connecting; }
+            RoomCmd::Create { game, era } => { *o = Online { first: Some(ToServer::Create { game, name: name.clone(), era }), ..default() }; *status = NetStatus::Connecting; }
+            RoomCmd::Join { code } => { *o = Online { first: Some(ToServer::Join { code, name: name.clone() }), ..default() }; *status = NetStatus::Connecting; }
             RoomCmd::Begin => if let Some(l) = &o.link { let _ = l.out.send(ToServer::Begin); },
+            RoomCmd::Ready(v) => if let Some(l) = &o.link { let _ = l.out.send(ToServer::Ready(v)); },
+            RoomCmd::Setup { seed, relaxed } => if let Some(l) = &o.link { let _ = l.out.send(ToServer::Setup { seed, relaxed }); },
             RoomCmd::Again { game, era } => if let Some(l) = &o.link { let _ = l.out.send(ToServer::Again { game, era }); },
         }
     }
 }
 
-fn run(time: Res<Time<Real>>, server: Res<Server>, mut o: ResMut<Online>, mut s: ResMut<Session>, mut status: ResMut<NetStatus>, state: Res<State<AppState>>, mut next: ResMut<NextState<AppState>>, mut overlay: ResMut<Overlay>,
-    mut local: MessageReader<Intent>, mut start: MessageWriter<StartGame>, mut out: MessageWriter<Authoritative>) {
+fn run(time: Res<Time<Real>>, server: Res<Server>, mut o: ResMut<Online>, mut s: ResMut<Session>, mut status: ResMut<NetStatus>, state: Res<State<AppState>>, mut next: ResMut<NextState<AppState>>, mut overlay: ResMut<Overlay>, mut stack: ResMut<OverlayStack>,
+    mut local: MessageReader<Intent>, mut start: MessageWriter<StartGame>, mut out: MessageWriter<Authoritative>, set: Res<Settings>) {
     if !o.busy() { local.clear(); return; }
     #[cfg(target_arch = "wasm32")]
     pump();
     let o = &mut *o;
-    let Err(why) = step(o, &server.0, time.delta_secs(), &mut s, &state, &mut local, &mut start, &mut out) else {
+    let Err(why) = step(o, &server.0, time.delta_secs(), &mut s, &state, &mut local, &mut start, &mut out, &clean_name(&set.username)) else {
         let now = match o.seat.as_ref().filter(|_| o.open) {
             // Only the guest waits for Begin. The host needs the start button
             // both before and after the guest joins the lobby.
@@ -119,11 +129,11 @@ fn run(time: Res<Time<Real>>, server: Res<Server>, mut o: ResMut<Online>, mut s:
     (s.owner, s.partner) = (false, false);
     if *state.get() == AppState::Victory { *status = NetStatus::Offline; return; } // never cut the finale short
     *status = NetStatus::Failed(why);
-    if *state.get() != AppState::Menu { next.set(AppState::Menu); *overlay = Overlay::None; }
+    if *state.get() != AppState::Menu { next.set(AppState::Menu); stack.clear(&mut overlay); }
 }
 
 /// One frame. `Err` = it is over, with the text for the player.
-fn step(o: &mut Online, url: &str, dt: f32, s: &mut Session, state: &State<AppState>, local: &mut MessageReader<Intent>, start: &mut MessageWriter<StartGame>, out: &mut MessageWriter<Authoritative>) -> Result<(), String> {
+fn step(o: &mut Online, url: &str, dt: f32, s: &mut Session, state: &State<AppState>, local: &mut MessageReader<Intent>, start: &mut MessageWriter<StartGame>, out: &mut MessageWriter<Authoritative>, name: &str) -> Result<(), String> {
     if o.link.is_none() {
         o.retry -= dt;
         if o.retry <= 0.0 { o.link = Some(connect(url.into())); o.retry = 2.0; }
@@ -140,7 +150,7 @@ fn step(o: &mut Online, url: &str, dt: f32, s: &mut Session, state: &State<AppSt
                 o.linked = true;
                 say(o, ToServer::Hello { version: version() });
                 match &o.seat {
-                    Some(seat) => { let game = (o.synced || seat.owner).then(|| match &o.first { Some(ToServer::Create { game, .. }) if !o.synced => game.clone(), _ => Box::new(s.game.clone()) }); say(o, ToServer::Rejoin { seat: seat.clone(), game }); }
+                    Some(seat) => { let game = (o.synced || seat.owner).then(|| match &o.first { Some(ToServer::Create { game, .. }) if !o.synced => game.clone(), _ => Box::new(s.game.clone()) }); say(o, ToServer::Rejoin { seat: seat.clone(), game, name: name.into() }); }
                     None => if let Some(m) = o.first.clone() { say(o, m); },
                 }
             }
@@ -152,7 +162,8 @@ fn step(o: &mut Online, url: &str, dt: f32, s: &mut Session, state: &State<AppSt
             Event::Got(m) => match *m {
                 ToPlayer::Refused { .. } => return Err("This copy of Cutaway and the game server do not match. Update the game and try again.".into()),
                 ToPlayer::Denied(d) => return Err(d.text().into()),
-                ToPlayer::Seat(seat) => { s.owner = seat.owner; o.seat = Some(seat); (o.open, o.lost) = (true, 0.0); }
+                ToPlayer::Seat(seat) => { s.owner = seat.owner; if seat.began { o.lobby = None; } o.seat = Some(seat); (o.open, o.lost) = (true, 0.0); }
+                ToPlayer::Lobby(lobby) => o.lobby = Some(lobby),
                 ToPlayer::Partner(p) => if s.partner != p { s.partner = p; },
                 // These need the earlier actions applied first, so they wait for the next frame.
                 m @ (ToPlayer::Snapshot { .. } | ToPlayer::Check(_)) if wrote => { o.inbox.push_front(Event::Got(Box::new(m))); break; }
@@ -352,7 +363,7 @@ mod tests {
 
     fn app(url: String) -> App {
         let mut a = App::new();
-        a.add_plugins((MinimalPlugins, StatesPlugin, crate::core::plugin, crate::net::plugin, plugin)).insert_resource(Server(url));
+        a.add_plugins((MinimalPlugins, StatesPlugin, crate::core::plugin, crate::net::plugin, plugin)).insert_resource(Server(url)).insert_resource(crate::settings::Settings::default());
         a.finish();
         a.cleanup();
         a
@@ -386,7 +397,7 @@ mod tests {
         let server = serve(0);
         let port = server.1;
         let (mut a, mut b) = (local(port), local(port));
-        a.world_mut().write_message(RoomCmd::Create { game: Box::new(Game::new(31)), era: Era::Archivist });
+        a.world_mut().write_message(RoomCmd::Create { game: Box::new(Game::new(31)), era: Some(Era::Archivist) });
         until("a code", &mut [&mut a], |x| matches!(status(x[0]), NetStatus::Room { .. }));
         let NetStatus::Room { code } = status(&a) else { unreachable!() };
         b.world_mut().write_message(RoomCmd::Join { code: code.clone() });
@@ -422,7 +433,7 @@ mod tests {
         // TLS against something that does not speak it, and nobody listening: errors, never a crash.
         for url in [format!("wss://127.0.0.1:{}{PATH}", server.1), "ws://127.0.0.1:9/play".into(), "nonsense".into()] {
             let mut b = app(url);
-            b.world_mut().write_message(RoomCmd::Create { game: Box::new(Game::new(1)), era: Era::Curator });
+            b.world_mut().write_message(RoomCmd::Create { game: Box::new(Game::new(1)), era: Some(Era::Curator) });
             until("no server", &mut [&mut b], |x| failed(x[0], "does not answer"));
         }
     }
@@ -441,7 +452,7 @@ mod tests {
             }
         });
         let mut a = app(format!("ws://127.0.0.1:{port}{PATH}"));
-        a.world_mut().write_message(RoomCmd::Create { game: Box::new(Game::new(1)), era: Era::Curator });
+        a.world_mut().write_message(RoomCmd::Create { game: Box::new(Game::new(1)), era: Some(Era::Curator) });
         a.update();
         assert!(!a.world().resource::<Online>().waking(), "a short wait still looks like loading");
         let t = Instant::now();

@@ -61,13 +61,13 @@ fn setup(mut commands: Commands) {
 }
 
 /// Solo: Tab / bumpers / HUD flip the era behind a quick curtain.
-fn swap(time: Res<Time>, settings: Res<Settings>, state: Res<State<AppState>>, mut c: ResMut<Controls>, mut s: ResMut<Session>, mut ov: ResMut<Overlay>, mut ev: ParamSet<(MessageReader<SwapEra>, MessageWriter<SwapEra>)>, mut w: ResMut<Wipe>, mut cur: Query<(&mut Node, &mut BackgroundColor, &mut BorderColor), With<Curtain>>, mut year: Query<&mut Text, With<CurtainYear>>) {
+fn swap(time: Res<Time>, settings: Res<Settings>, state: Res<State<AppState>>, mut c: ResMut<Controls>, mut s: ResMut<Session>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, mut ev: ParamSet<(MessageReader<SwapEra>, MessageWriter<SwapEra>)>, mut w: ResMut<Wipe>, mut cur: Query<(&mut Node, &mut BackgroundColor, &mut BorderColor), With<Curtain>>, mut year: Query<&mut Text, With<CurtainYear>>) {
     let can = *state.get() == AppState::Playing && s.mode == Mode::Solo;
     let asked = ev.p0().read().count() > 0;
     if !can { w.t = None; }
     if can && !ov.open() && c.take(Act::SwapEra) && !asked { ev.p1().write(SwapEra); }
     if can && asked && w.t.is_none() {
-        if matches!(*ov, Overlay::Panel(_) | Overlay::PingWheel { .. }) { *ov = Overlay::None; }
+        if matches!(*ov, Overlay::Panel(_) | Overlay::PingWheel { .. }) { stack.pop(&mut ov); }
         if settings.reduce_motion { s.era = s.era.other(); return; }
         *w = Wipe { t: Some(0.0), flipped: false };
         let (pal, next) = (palette(s.game.chapter, s.era.other()), s.era.other());

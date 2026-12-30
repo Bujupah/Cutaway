@@ -3,7 +3,7 @@
 //! The show is a pure function of its clock: every pose is computed from `Show::t`, so it can be skipped or
 //! resumed anywhere. Only sounds and speech are events, fired when the clock passes their cue.
 use crate::{audio::PlaySfx, bridge::{camera::{CamRig, MainCam}, input::{Act, Controls}}, core::*, face::{Face, GlyphIcons}, kit::*, net::*, palette::hex, rooms::ShowBoth,
-    settings::Settings, sim::{Chapter, Effect, Era, Game, Glyph, PropId, Sfx}, ui::{focus::{Btn, Focus, FocusScope, Pressed}, subtitles::{Caption, ClearSpeech, Speak}, theme}};
+    settings::Settings, sim::{Chapter, Effect, Era, Glyph, PropId, Sfx}, ui::{focus::{Btn, Focus, FocusScope, Pressed}, subtitles::{Caption, ClearSpeech, Speak}, theme}};
 use bevy::{asset::RenderAssetUsages, input::mouse::{MouseScrollUnit, MouseWheel}, light::NotShadowCaster, mesh::{Indices, PrimitiveTopology}, prelude::*};
 use std::{collections::HashMap, f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU}};
 
@@ -57,7 +57,7 @@ fn bump(t: f32, a: f32, b: f32) -> f32 { (seg(t, a, b) * PI).sin().max(0.0) }
 fn rnd(i: u32, salt: u32) -> f32 { let x = (i.wrapping_mul(2654435761) ^ salt.wrapping_mul(0x9E37_79B9)).wrapping_mul(0x85EB_CA6B); ((x ^ (x >> 15)) & 0xFFFF) as f32 / 65535.0 }
 
 #[derive(Resource, Default)]
-struct Show { t: f32, merged: bool, lights: Option<(Color, f32, Transform, f32)> }
+struct Show { hidden: bool, centered: f32, t: f32, merged: bool, lights: Option<(Color, f32, Transform, f32)> }
 /// Everything the cinematic spawned.
 #[derive(Component)] struct Prop3d;
 /// This room was half dismantled and gilded: it must be rebuilt before anyone plays in it again.
@@ -77,8 +77,8 @@ struct Show { t: f32, merged: bool, lights: Option<(Color, f32, Transform, f32)>
 #[derive(Component)] struct Hint;
 #[derive(Component)] struct SkipBtn;
 #[derive(Component)] struct EndCard;
-#[derive(Component, Clone, Copy, PartialEq)] enum EndBtn { Again, Credits, Menu }
-#[derive(Component)] struct JoinNote;
+#[derive(Component)] pub(crate) struct ScorePanel;
+#[derive(Component, Clone, Copy, PartialEq)] enum EndBtn { Toggle, Menu }
 #[derive(Component)] struct CreditsRoot;
 #[derive(Component)] struct CreditsClose;
 #[derive(Component, Default)] struct Scroller { hands_on: bool, wait: f32 }
@@ -107,11 +107,11 @@ fn to_victory(time: Res<Time>, s: Res<Session>, mut fx: MessageReader<Fx>, mut l
 }
 
 // ---- set building ----
-fn enter(mut commands: Commands, mut show: ResMut<Show>, mut both: ResMut<ShowBoth>, mut ov: ResMut<Overlay>, mut clear: MessageWriter<ClearSpeech>, set: Res<Settings>,
+fn enter(mut commands: Commands, mut show: ResMut<Show>, mut both: ResMut<ShowBoth>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, mut clear: MessageWriter<ClearSpeech>, set: Res<Settings>,
     mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>, assets: Res<AssetServer>, mut cache: ResMut<KitCache>) {
     *show = Show::default();
     both.0 = true;
-    *ov = Overlay::None;
+    stack.clear(&mut ov);
     clear.write(ClearSpeech);
     let sky_mesh = meshes.add(sky_mesh());
     let dome_mesh = meshes.add(dome_mesh(4.9, 0.3));
@@ -187,7 +187,7 @@ fn enter(mut commands: Commands, mut show: ResMut<Show>, mut both: ResMut<ShowBo
     for i in 0..16 { let e = k.ball(0.028, Vec3::ZERO, Mat::new(0xFFE27A).glow(5.0)); k.commands.entity(e).insert((Firefly(i), NotShadowCaster)); }
 
     commands.spawn((Prop3d, Veil, Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() }, BackgroundColor(Color::NONE), GlobalZIndex(5), Pickable::IGNORE));
-    commands.spawn((Prop3d, Hint, Node { position_type: PositionType::Absolute, right: Val::Rem(1.0), top: Val::Rem(1.0), ..default() }, GlobalZIndex(20), children![(SkipBtn, theme::button("Skip"))]));
+    commands.spawn((Prop3d, Hint, Pickable::IGNORE, crate::ui::safe_area::SafePad { extra: 12. }, Node { position_type: PositionType::Absolute, width: percent(100), justify_content: JustifyContent::End, ..default() }, GlobalZIndex(20), children![(SkipBtn, theme::button("Skip"))]));
 }
 
 /// Built in stage space: +z faces the camera, +x is screen right, y = 0 is the lawn.
@@ -261,14 +261,14 @@ fn dome_mesh(r: f32, hole: f32) -> Mesh {
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default()).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos).with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nor).with_inserted_indices(Indices::U32(idx))
 }
 
-fn exit(mut commands: Commands, q: Query<Entity, With<Prop3d>>, ruined: Query<(), With<Ruined>>, mut show: ResMut<Show>, mut both: ResMut<ShowBoth>, mut rig: ResMut<CamRig>, mut ov: ResMut<Overlay>,
+fn exit(mut commands: Commands, q: Query<Entity, With<Prop3d>>, ruined: Query<(), With<Ruined>>, mut show: ResMut<Show>, mut both: ResMut<ShowBoth>, mut rig: ResMut<CamRig>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>,
     mut clear: MessageWriter<ClearSpeech>, mut reset: MessageWriter<GameReset>, mut sun: Query<(&mut DirectionalLight, &mut Transform)>, mut amb: ResMut<GlobalAmbientLight>) {
     for e in &q { commands.entity(e).despawn(); }
     if !ruined.is_empty() { reset.write(GameReset); }
     if let Some((c, lux, t, a)) = show.lights.take() { for (mut l, mut tr) in &mut sun { l.color = c; l.illuminance = lux; *tr = t; } amb.brightness = a; }
     both.0 = false;
     *rig = CamRig::default();
-    if *ov == Overlay::Credits { *ov = Overlay::None; }
+    if *ov == Overlay::Credits { stack.pop(&mut ov); }
     clear.write(ClearSpeech);
 }
 
@@ -290,7 +290,7 @@ fn advance(time: Res<Time>, controls: Res<Controls>, mut pressed: MessageReader<
     } else {
         let hit = |at: f32| was < at && show.t >= at;
         for (at, x) in CUES { if hit(at) { sfx.write(PlaySfx(x)); if !x.caption().is_empty() { caption.write(Caption(x.caption().into())); } } }
-        for (at, secs, text) in LINES { if hit(at) { speak.write(Speak { speaker: "Barnaby".into(), text: text.into(), secs }); } }
+        for (at, secs, text) in LINES { if hit(at) && show.t - at < secs { speak.write(Speak { speaker: "Barnaby".into(), text: text.into(), secs }); } }
     }
     if show.t >= CARD && card.is_empty() {
         for e in &hint { commands.entity(e).despawn(); }
@@ -337,13 +337,25 @@ fn view(t: f32, calm: bool, aspect: f32) -> (Vec3, f32, f32) {
     (target, h + (isle.1 - h) * a - 1.5 * nod + 0.5 * card, 0.58 + (0.27 - 0.58) * a)
 }
 
-fn act(show: Res<Show>, set: Res<Settings>, mut rig: ResMut<CamRig>, cam: Query<&Camera, With<MainCam>>, mut roots: Query<(&RoomRoot, &mut Transform), Without<Who>>, mut cast: Query<(&Who, &Parts, &mut Transform)>, mut limbs: Query<&mut Transform, (Without<Who>, Without<RoomRoot>)>) {
+fn act(mut show: ResMut<Show>, time: Res<Time>, score: Query<(&ComputedNode, &UiGlobalTransform), With<ScorePanel>>, set: Res<Settings>, mut rig: ResMut<CamRig>, cam: Query<&Camera, With<MainCam>>, mut roots: Query<(&RoomRoot, &mut Transform), Without<Who>>, mut cast: Query<(&Who, &Parts, &mut Transform)>, mut limbs: Query<&mut Transform, (Without<Who>, Without<RoomRoot>)>) {
     let (t, calm) = (show.t, set.reduce_motion);
     let aspect = cam.iter().find_map(|c| c.logical_viewport_size()).map_or(1.6, |s| s.x / s.y.max(1.0));
     let (target, height, pitch) = view(t, calm, aspect);
     rig.cinematic = true;
     rig.yaw = FRAC_PI_4;
-    rig.target = target; rig.height = height; rig.pitch = pitch;
+    // Frame the island in the uncovered part of the viewport. The toggle
+    // restores the centred view without replaying the final scene.
+    let goal = if show.hidden { 1.0 } else { 0.0 };
+    let k = if calm { 1.0 } else { 1.0 - (-10.0 * time.delta_secs()).exp() };
+    show.centered += (goal - show.centered) * k;
+    let covered = score.single().ok().and_then(|(n, tr)| {
+        let width = cam.single().ok()?.physical_viewport_size()?.x as f32;
+        (n.size.x > 0.).then_some(1.0 - (tr.translation.x - n.size.x * 0.5) / width.max(1.))
+    }).unwrap_or(0.44).clamp(0., 0.54);
+    let pan = (1.0 - show.centered) * height * aspect * covered * 0.5;
+    let card = ss(t, CARD - 0.2, CARD + 1.4);
+    rig.target = target + facing() * Vec3::X * ((pan - 1.95) * card);
+    rig.height = height; rig.pitch = pitch;
     for (r, mut tr) in &mut roots { *tr = room_xf(r.0, t, calm); }
     for (who, parts, mut tr) in &mut cast {
         let mut pose: Vec<(&str, Quat, Vec3)> = vec![];
@@ -617,52 +629,57 @@ fn spawn_card(commands: &mut Commands, s: &Session, icons: &GlyphIcons) -> Entit
     let g = &s.game;
     let time = clock(g.finished.unwrap_or(g.now).saturating_sub(g.started));
     let honks = match g.goose_honks { 0 => "1, unprovoked".to_string(), n => format!("{n}, plus 1 unprovoked") };
-    let root = commands.spawn((Prop3d, EndCard, FocusScope, GlobalZIndex(30), Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::FlexEnd, padding: UiRect::axes(percent(4), px(12)), ..default() }, Pickable::IGNORE)).id();
-    let card = commands.spawn((theme::card(21.0), ChildOf(root))).id();
-    let line = |c: &mut Commands, t: String, size: f32, col: Color| { c.spawn((theme::text(t, size, col), TextLayout::justify(Justify::Center), Node { align_self: AlignSelf::Center, ..default() }, ChildOf(card))); };
-    line(commands, "SHIFT COMPLETE".into(), 1.9, theme::BRASS);
-    line(commands, "Both eras. One brain cell. No refunds.".into(), 0.85, theme::PAPER);
-    for (icon, label, value) in [(Glyph::Clock, "Time taken", time), (Glyph::Goose, "Goose honks", honks), (Glyph::Key, "Seed", g.seed.to_string()), (Glyph::Star, "Rating", "Adequate (the maximum)".into())] {
-        let row = commands.spawn((Node { width: percent(100), column_gap: Val::Rem(0.6), align_items: AlignItems::Center, ..default() }, ChildOf(card))).id();
-        commands.spawn((theme::icon(icons.get(icon), 1.4, theme::BRASS), ChildOf(row)));
-        commands.spawn((theme::text(label, 0.9, theme::PAPER), Node { flex_grow: 1.0, ..default() }, ChildOf(row)));
-        commands.spawn((theme::text(value, 0.9, Color::WHITE), TextLayout::justify(Justify::Right), Node { flex_shrink: 1.0, ..default() }, ChildOf(row)));
+    let root = commands.spawn((Prop3d, EndCard, FocusScope, GlobalZIndex(30),
+        crate::ui::safe_area::SafePad { extra: 12.0 }, Node {
+            position_type: PositionType::Absolute, width: percent(100), height: percent(100),
+            align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, ..default()
+        }, Pickable::IGNORE)).id();
+    let toggle = commands.spawn((EndBtn::Toggle, theme::tool(icons.get(Glyph::Eye), "Hide results"), ChildOf(root))).id();
+    commands.entity(toggle).entry::<Node>().and_modify(|mut n| n.align_self = AlignSelf::FlexEnd);
+    let card = commands.spawn((theme::card(19.), ScorePanel, ChildOf(root))).id();
+    commands.entity(card).entry::<Node>().and_modify(|mut n| {
+        n.row_gap = px(9);
+        n.max_width = percent(48);
+        n.padding = UiRect::all(px(14));
+        n.overflow = Overflow::scroll_y();
+    });
+    commands.spawn((theme::text("Shift complete", 1.27, theme::BRASS), TextLayout::justify(Justify::Center),
+        Node { align_self: AlignSelf::Center, flex_shrink: 0., ..default() }, ChildOf(card)));
+    commands.spawn((Node { height: px(1), flex_shrink: 0., ..default() }, BackgroundColor(theme::BRASS.with_alpha(0.45)), ChildOf(card)));
+    for (icon, label, value) in [(Glyph::Clock, "Time", time), (Glyph::Goose, "Honks", honks),
+        (Glyph::Key, "Seed", g.seed.to_string()), (Glyph::Star, "Rating", "Adequate".into())] {
+        let row = commands.spawn((Node { flex_shrink: 0., column_gap: px(7), align_items: AlignItems::Center, ..default() }, ChildOf(card))).id();
+        commands.spawn((theme::icon(icons.get(icon), 1.23, theme::BRASS), ChildOf(row)));
+        commands.spawn((theme::text(label, 0.84, theme::PAPER), Node { flex_grow: 1., flex_shrink: 0., ..default() }, ChildOf(row)));
+        commands.spawn((theme::text(value, 0.84, Color::WHITE), TextLayout::justify(Justify::Right), ChildOf(row)));
     }
-    let you = s.era.other();
-    let again = commands.spawn((EndBtn::Again, theme::button(format!("Play again as {}", you.title())), ChildOf(card))).id();
-    let row = commands.spawn((Node { width: percent(100), column_gap: Val::Rem(0.6), ..default() }, ChildOf(card))).id();
-    for (b, label) in [(EndBtn::Credits, "Credits"), (EndBtn::Menu, "Main menu")] { let w = commands.spawn((Node { flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column, ..default() }, ChildOf(row))).id(); commands.spawn((b, theme::button(label), ChildOf(w))); }
-    again
+    let mut menu = commands.spawn((EndBtn::Menu, theme::button("Main menu"), ChildOf(card)));
+    menu.entry::<Btn>().and_modify(|mut b| b.on = true);
+    menu.id()
 }
 
-fn end_buttons(mut commands: Commands, mut pressed: MessageReader<Pressed>, q: Query<&EndBtn>, card: Query<&Children, With<EndCard>>, note: Query<(), With<JoinNote>>, s: Res<Session>, status: Res<NetStatus>, mut ov: ResMut<Overlay>, mut next: ResMut<NextState<AppState>>, mut start: MessageWriter<StartGame>, mut net: MessageWriter<NetCmd>, online: Res<crate::online::Online>, mut room: MessageWriter<crate::online::RoomCmd>) {
+fn end_buttons(mut pressed: MessageReader<Pressed>, buttons: Query<&EndBtn>,
+    mut toggle: Query<(&mut theme::Tip, &mut Btn), With<EndBtn>>,
+    mut panel: Query<&mut Node, With<ScorePanel>>, mut show: ResMut<Show>,
+    s: Res<Session>, ov: Res<Overlay>, mut next: ResMut<NextState<AppState>>, mut net: MessageWriter<NetCmd>) {
     for p in pressed.read() {
-        let Ok(b) = q.get(p.0) else { continue };
         if ov.open() { continue; }
-        match b {
-            EndBtn::Credits => *ov = Overlay::Credits,
-            EndBtn::Menu => { if s.mode != Mode::Solo { net.write(NetCmd::Disconnect); } next.set(AppState::Menu); }
-            EndBtn::Again => {
-                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64 % 1_000_000);
-                let mut game = Game::new(seed);
-                (game.relaxed, game.sync_secs) = (s.game.relaxed, s.game.sync_secs);
-                let era = s.era.other();
-                match s.mode {
-                    // On the server either player may open the next shift, in the same room.
-                    Mode::Join if online.in_room() => { room.write(crate::online::RoomCmd::Again { game: Box::new(game), era }); }
-                    // Only the host can start a shift. The first press explains, "Main menu" does the rest.
-                    Mode::Join => if note.is_empty() { for c in &card { for e in c.iter() {
-                        commands.spawn((JoinNote, theme::text(format!("Only your host can open a new shift. When they press Play again you will be {}. Go to the main menu and join them there.", era.title()), 0.8, theme::BRASS), ChildOf(e)));
-                    } } },
-                    Mode::Host => {
-                        let port = if let NetStatus::Hosting { port, .. } = &*status { *port } else { DEFAULT_PORT };
-                        net.write(NetCmd::Disconnect);
-                        start.write(StartGame { game, mode: Mode::Host, era, skip_intro: false });
-                        net.write(NetCmd::Host { port, host_era: era });
-                    }
-                    Mode::Solo => { start.write(StartGame { game, mode: Mode::Solo, era, skip_intro: false }); }
+        match buttons.get(p.0) {
+            Ok(EndBtn::Menu) => {
+                if s.mode != Mode::Solo { net.write(NetCmd::Disconnect); }
+                next.set(AppState::Menu);
+            }
+            Ok(EndBtn::Toggle) => {
+                show.hidden = !show.hidden;
+                for mut n in &mut panel {
+                    n.display = if show.hidden { Display::None } else { Display::Flex };
+                }
+                if let Ok((mut tip, mut b)) = toggle.get_mut(p.0) {
+                    tip.0 = if show.hidden { "Show results" } else { "Hide results" }.into();
+                    b.on = show.hidden;
                 }
             }
+            Err(_) => {}
         }
     }
 }
@@ -687,7 +704,7 @@ fn credit_lines() -> Vec<Line> {
         Head("Thank you for playing"), b("Please return your partner to the correct decade."), Gap]);
     v
 }
-fn credits(mut commands: Commands, time: Res<Time>, set: Res<Settings>, controls: Res<Controls>, icons: Res<GlyphIcons>, mut ov: ResMut<Overlay>, mut focus: ResMut<Focus>, mut before: Local<Option<Entity>>, root: Query<Entity, With<CreditsRoot>>, close: Query<(), With<CreditsClose>>,
+fn credits(mut commands: Commands, time: Res<Time>, set: Res<Settings>, controls: Res<Controls>, icons: Res<GlyphIcons>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, mut focus: ResMut<Focus>, mut before: Local<Option<Entity>>, root: Query<Entity, With<CreditsRoot>>, close: Query<(), With<CreditsClose>>,
     mut pressed: MessageReader<Pressed>, mut wheel: MessageReader<MouseWheel>, mut scroll: Query<(&mut ScrollPosition, &ComputedNode, &mut Scroller)>, alive: Query<(), With<Btn>>) {
     let shut = pressed.read().any(|p| close.contains(p.0)) || controls.just(Act::Back);
     if *ov != Overlay::Credits {
@@ -701,7 +718,7 @@ fn credits(mut commands: Commands, time: Res<Time>, set: Res<Settings>, controls
         wheel.clear();
         return;
     }
-    if shut { *ov = Overlay::None; return; }
+    if shut { stack.pop(&mut ov); return; }
     let dt = time.delta_secs();
     let turned: f32 = wheel.read().map(|w| w.y * if w.unit == MouseScrollUnit::Line { 40.0 } else { 1.0 }).sum();
     let held = f32::from(controls.held(Act::Down)) - f32::from(controls.held(Act::Up));
@@ -718,9 +735,10 @@ fn credits(mut commands: Commands, time: Res<Time>, set: Res<Settings>, controls
 fn spawn_credits(commands: &mut Commands, icons: &GlyphIcons) -> Entity {
     let root = commands.spawn((theme::overlay_root(), CreditsRoot)).id();
     let card = commands.spawn((theme::card(27.0), ChildOf(root))).id();
+    commands.entity(card).entry::<Node>().and_modify(|mut n| n.height = percent(100));
     let mid = || (TextLayout::justify(Justify::Center), Node { align_self: AlignSelf::Center, max_width: percent(100), flex_shrink: 0.0, ..default() });
     commands.spawn((theme::text("CUTAWAY", 2.4, theme::BRASS), mid(), ChildOf(card)));
-    let list = commands.spawn((Scroller::default(), ScrollPosition::default(), Node { width: percent(100), height: Val::Rem(19.0), flex_shrink: 1.0, min_height: px(0), flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.15), overflow: Overflow::scroll_y(), ..default() }, ChildOf(card))).id();
+    let list = commands.spawn((Scroller::default(), ScrollPosition::default(), Node { width: percent(100), row_gap: Val::Rem(0.15), align_items: AlignItems::Center, ..theme::card_body() }, ChildOf(card))).id();
     for l in credit_lines() {
         match l {
             Line::Head(t) => {
@@ -731,7 +749,9 @@ fn spawn_credits(commands: &mut Commands, icons: &GlyphIcons) -> Entity {
             Line::Gap => { commands.spawn((Node { height: Val::Rem(0.8), flex_shrink: 0.0, ..default() }, ChildOf(list))); }
         }
     }
-    commands.spawn((CreditsClose, theme::button("Back"), ChildOf(card))).id()
+    let back = commands.spawn((CreditsClose, theme::button("Back"), ChildOf(card))).id();
+    commands.entity(back).entry::<Node>().and_modify(|mut n| n.flex_shrink = 0.0);
+    back
 }
 
 #[cfg(test)]
