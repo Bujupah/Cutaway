@@ -15,7 +15,7 @@ cargo run -p cutaway-server
 Point the game at it with `CUTAWAY_SERVER=ws://127.0.0.1:5925 cargo run`.
 
 - `rooms.rs` holds the games. The server runs the same rules as the game (`../sim`), stamps every action and tells both players.
-- `lib.rs` is the network: `/play` for games, `/health` for hosting services, `/live` for a public page of rooms and players.
+- `lib.rs` is the network: `/play` for games, `/health` for hosting services, `/live` for a public page of rooms and players, `/web` for the browser build.
 - `/live` updates in the browser every second. `/live.json` is the same picture as JSON. Join codes and room keys are left out, so watching the page does not let anyone join.
 - **Restart**: players reconnect by themselves and bring their copy of the game, from which the room is rebuilt.
 - **Empty rooms** are forgotten after 30 minutes. Their clock stands still meanwhile.
@@ -27,5 +27,14 @@ The public one is `wss://cutaway-server.onrender.com`, which the game uses unles
 `server/` or `sim/`, press Manual Deploy in Render: pushes alone only redeploy it once Render is connected to the GitHub
 account. On the free plan it sleeps when idle, so the first player may wait about a minute.
 
-Render: runtime Rust, build `cargo build --release --locked -p cutaway-server`, start `./target/release/cutaway-server`,
-`HOST=0.0.0.0`, health check `/health`.
+The browser build is produced by `python3 packaging/web.py` and written to `web/`. The server looks for that folder, then
+`target/web`, then `CUTAWAY_WEB`. Open `/web/` to play. `/web` redirects there so asset URLs stay under `/web/`.
+
+The image is `ghcr.io/bujupah/cutaway-server`. On `master`, GitHub Actions builds it for `linux/amd64`, pushes `latest` plus the commit SHA, then calls the Render deploy hook so the public server pulls that SHA. Health check `/health`.
+The container listens on `0.0.0.0:$PORT`. The image is the server only; it does not include the browser game.
+The hook URL lives in the `RENDER_DEPLOY_HOOK_URL` repository secret.
+
+```sh
+docker build --platform linux/amd64 -t ghcr.io/bujupah/cutaway-server:latest .
+docker push ghcr.io/bujupah/cutaway-server:latest
+```

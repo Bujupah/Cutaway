@@ -446,7 +446,7 @@ fn hints(compact: Res<theme::Compact>, mut commands: Commands, time: Res<Time>, 
     let mut used = st.used;
     for i in intents.read() {
         if matches!(i.action, Action::Click(_) | Action::Alt(_) | Action::Button(..)) { used[0] = true; }
-        if cfg!(target_os = "ios") { used[4] |= matches!(i.action, Action::Alt(_)); }
+        if crate::platform::TOUCH { used[4] |= matches!(i.action, Action::Alt(_)); }
         else { used[3] |= matches!(i.action, Action::Ping { .. }); }
     }
     if !added.is_empty() { last.1 = rig.yaw; }
@@ -454,7 +454,7 @@ fn hints(compact: Res<theme::Compact>, mut commands: Commands, time: Res<Time>, 
     used[1] |= !rig.cinematic && (rig.yaw - last.1).abs() > 0.15;
     used[2] |= swaps.read().count() > 0;
     used[3] |= matches!(*ov, Overlay::PingWheel { .. });
-    if cfg!(target_os = "ios") {
+    if crate::platform::TOUCH {
         used[3] |= (rig.height - CamRig::default().height).abs() > 0.1;
     } else { used[4] |= c.just(Act::Reveal) || set.always_markers; }
     used[5] |= *ov == Overlay::Journal;
@@ -465,7 +465,7 @@ fn hints(compact: Res<theme::Compact>, mut commands: Commands, time: Res<Time>, 
     if added.is_empty() && last.0 == show { return; }
     let k = |a| key_name(key_for(a, &set.bindings));
     commands.entity(root).despawn_children().with_children(|p| for i in &show {
-        let (key, what) = if cfg!(target_os = "ios") {
+        let (key, what) = if crate::platform::TOUCH {
             match i {
                 0 => ("Tap".into(), "use a thing"),
                 1 => ("Drag".into(), "look around"),

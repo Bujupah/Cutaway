@@ -1,0 +1,12 @@
+.git
+.github
+.gitignore
+.DS_Store
+target
+web
+releases
+assets
+packaging
+**/*.md
+docs
+tools

@@ -97,7 +97,7 @@ fn fit_ui(camera: Query<&Camera, With<crate::bridge::camera::MainCam>>, mut scal
     if size.min_element() <= 0.0 { return; }
     let factor = (size.y / 520.0).min(size.x / 900.0).clamp(0.5, 1.0);
     if scale.0 != factor { scale.0 = factor; }
-    compact.set_if_neq(Compact(cfg!(target_os = "ios") || size.y < 600.0 || size.x < 1000.0));
+    compact.set_if_neq(Compact(crate::platform::TOUCH || size.y < 600.0 || size.x < 1000.0));
 }
 
 pub fn plugin(app: &mut App) {

@@ -607,11 +607,11 @@ mod tests {
         let (mut h, mut g) = (app(false), app(false));
         let port = host(&mut h, 2, Era::Archivist);
         cmd(&mut g, NetCmd::Join { address: format!("localhost:{port}") });
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while !joined(&g) { assert!(t.elapsed().as_secs() < 8, "{:?}", status(&g)); h.update(); g.update(); std::thread::sleep(Duration::from_millis(5)); }
         println!("joined in {:?}", t.elapsed());
         act(&mut g, Action::Click(PropId::Goose));
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while game(&g).goose_honks == 0 { assert!(t.elapsed().as_secs() < 3); h.update(); g.update(); std::thread::sleep(Duration::from_millis(5)); }
         println!("round trip in {:?}", t.elapsed());
         assert_eq!(game(&h).goose_honks, 1);

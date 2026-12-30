@@ -9,6 +9,7 @@ async fn main() {
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await { Ok(l) => l, Err(e) => fail(format!("Cannot listen on {host}:{port}: {e}")) };
     println!("Cutaway server on ws://{host}:{port}{}", cutaway_sim::wire::PATH);
     println!("Live rooms: http://{host}:{port}/live");
+    println!("Web game: http://{host}:{port}/web/");
     tokio::select! {
         r = serve(listener, Config::default()) => if let Err(e) = r { fail(format!("Server stopped: {e}")) },
         _ = stop() => println!("Stopping. Players reconnect and bring their games along."),

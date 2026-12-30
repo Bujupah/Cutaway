@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#10183b" />
+    <title>Cutaway</title>
+    <style>
+      html, body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #10183b;
+        color: #f3e6c4;
+        font-family: Georgia, "Times New Roman", serif;
+        touch-action: none;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      #cutaway {
+        display: block;
+        width: 100%;
+        height: 100%;
+        outline: none;
+      }
+      #boot {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0.6rem;
+        pointer-events: none;
+        letter-spacing: 0.04em;
+      }
+      #boot small { opacity: 0.75; font-size: 0.95rem; }
+      .gone { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <div id="boot">
+      <div>Cutaway</div>
+      <small>Two Eras. One Brain Cell. Play in landscape.</small>
+    </div>
+    <canvas id="cutaway"></canvas>
+    <script type="module">
+      import init from "./cutaway.js";
+      const boot = document.getElementById("boot");
+      try {
+        await init();
+        boot.classList.add("gone");
+      } catch (error) {
+        if (!String(error?.message ?? error).startsWith("Using exceptions for control flow")) {
+          boot.innerHTML = "<div>Cutaway could not start.</div><small>WebGL is required. Try another browser, or rotate the phone.</small>";
+          throw error;
+        }
+        boot.classList.add("gone");
+      }
+    </script>
+  </body>
+</html>

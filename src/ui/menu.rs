@@ -1,10 +1,11 @@
 //! Main menu, pause menu and the save file. (Owner: menu agent.)
 //! Pages rebuild from scratch whenever what they show changes; pressed buttons carry a `Do` that says what happens.
 use super::{focus::{Btn, Focus, FocusScope, Pressed}, settings_menu::{Flag, MUTED, key_name, toggle}, theme::{self, BRASS, INK, PAPER, TEAL, text}};
-use crate::{bridge::{camera::{CamRig, MainCam}, input::{Act, Controls, key_for}}, core::*, face::GlyphIcons, kit::RoomRoot, net::{DEFAULT_PORT, NetCmd, NetStatus}, online::RoomCmd, rooms::{ShowBoth, room_origin}, settings::Settings, shot::Shot, sim::{Chapter, Era, Game, Glyph, wire::parse_code}};
+use crate::{bridge::{camera::{CamRig, MainCam}, input::{Act, Controls, key_for}}, core::*, face::GlyphIcons, kit::RoomRoot, net::{DEFAULT_PORT, NetCmd, NetStatus}, online::{Online, RoomCmd}, platform::TOUCH, rooms::{ShowBoth, room_origin}, settings::Settings, shot::Shot, sim::{Chapter, Era, Game, Glyph, wire::parse_code}};
 use bevy::{asset::RenderAssetUsages, input_focus::{FocusCause, InputFocus}, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat}, settings::SaveSettingsDeferred,
     text::{EditableText, EditableTextFilter, TextCursorStyle, TextEdit}, ui_widgets::{ScrollArea, ScrollIntoView, TextInput}};
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
 /// Play the opening cinematic for new games.
@@ -73,7 +74,7 @@ fn enter(mut m: ResMut<Menu>, mut ov: ResMut<Overlay>, mut s: ResMut<Session>, s
     s.mode = Mode::Solo;
     if *first { m.page = Page::Main; }
     *first = true;
-    m.save = if shot.is_some() { None } else { data_dir().and_then(|d| load(&d)) };
+    m.save = if shot.is_some() { None } else { load_save() };
     if let Some(sv) = &m.save { m.era = Era1(sv.era); }
     (m.address, m.lobby, m.last, m.typing) = (set.last_address.clone(), None, None, false);
     m.seed.clear();
@@ -101,17 +102,19 @@ fn backdrop(time: Res<Time>, set: Res<Settings>, mut b: ResMut<Backdrop>, mut ri
 
 // ---------------------------------------------------------------- pages
 
-fn menu_ui(compact: Res<theme::Compact>, mut commands: Commands, state: Res<State<AppState>>, ov: Res<Overlay>, set: Res<Settings>, status: Res<NetStatus>, title: Res<Title>, icons: Res<GlyphIcons>, q: Query<Entity, With<MenuRoot>>, mut m: ResMut<Menu>, mut focus: ResMut<Focus>) {
+fn menu_ui(compact: Res<theme::Compact>, mut commands: Commands, state: Res<State<AppState>>, ov: Res<Overlay>, set: Res<Settings>, status: Res<NetStatus>, online: Res<Online>, title: Res<Title>, icons: Res<GlyphIcons>, q: Query<Entity, With<MenuRoot>>, mut m: ResMut<Menu>, mut focus: ResMut<Focus>) {
     if *state.get() != AppState::Menu || *ov != Overlay::None {
         for e in &q { commands.entity(e).despawn(); }
         if !m.built.is_empty() { m.built.clear(); }
         return;
     }
+    let in_room = online.waiting_for_host();
+    let waking = online.waking();
     let big = set.text_scale > 1.3 || compact.0;
-    let key = format!("{:?} {:?} {:?} {big}", m.page, m.era, *status);
+    let key = format!("{:?} {:?} {:?} {big} {waking} {in_room}", m.page, m.era, *status);
     if key == m.built { return; }
     for e in &q { commands.entity(e).despawn(); }
-    let mut ui = Page_ { m: &m, set: &set, status: &status, icons: &icons, big, first: None, again: None };
+    let mut ui = Page_ { m: &m, set: &set, status: &status, icons: &icons, big, waking, in_room, first: None, again: None };
     let fade = |a: f32| INK.with_alpha(a);
     commands.spawn((MenuRoot, FocusScope, Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, padding: UiRect::axes(rem(1), vh(2)), row_gap: rem(0.5), ..default() },
         BackgroundGradient::from(LinearGradient::to_bottom(vec![ColorStop::percent(fade(0.88), 0), ColorStop::percent(fade(0.30), 34), ColorStop::percent(fade(0.12), 60), ColorStop::percent(fade(0.85), 100)])))).with_children(|p| {
@@ -135,7 +138,7 @@ fn menu_ui(compact: Res<theme::Compact>, mut commands: Commands, state: Res<Stat
 }
 
 /// Everything a page needs while it is being built.
-struct Page_<'a> { m: &'a Menu, set: &'a Settings, status: &'a NetStatus, icons: &'a GlyphIcons, big: bool, first: Option<Entity>, again: Option<Entity> }
+struct Page_<'a> { m: &'a Menu, set: &'a Settings, status: &'a NetStatus, icons: &'a GlyphIcons, big: bool, waking: bool, in_room: bool, first: Option<Entity>, again: Option<Entity> }
 type P<'a, 'b> = &'a mut ChildSpawnerCommands<'b>;
 impl Page_<'_> {
     /// Full-width button.
@@ -206,10 +209,10 @@ impl Page_<'_> {
             self.button(p, "Continue", Do::Continue);
             p.spawn((text(format!("{}, {}", chapter_name(s.game.chapter), if s.online { "hosted online" } else { "solo" }), 0.75, MUTED), Node { align_self: AlignSelf::Center, margin: UiRect::bottom(rem(0.2)), flex_shrink: 0.0, ..default() }));
         }
-        self.pair(p, &[("New solo game", Do::Page(Page::Solo)), ("Host online game", Do::Page(Page::Host)), ("Join online game", Do::Page(Page::Join)), ("Settings", Do::Open(Show::Settings)), ("Credits", Do::Open(Show::Credits)), #[cfg(not(target_os = "ios"))] ("Quit", Do::Quit)]);
+        self.pair(p, &[("New solo game", Do::Page(Page::Solo)), ("Host online game", Do::Page(Page::Host)), ("Join online game", Do::Page(Page::Join)), ("Settings", Do::Open(Show::Settings)), ("Credits", Do::Open(Show::Credits)), #[cfg(not(any(target_os = "ios", target_arch = "wasm32")))] ("Quit", Do::Quit)]);
     }
     fn solo(&mut self, p: P) {
-        self.heading(p, "New solo game", if cfg!(target_os = "ios") {
+        self.heading(p, "New solo game", if TOUCH {
             "Tap the hourglass to swap eras.".into()
         } else { format!("You play both of them. {} swaps eras whenever you like.", key_name(key_for(Act::SwapEra, &self.set.bindings))) });
         self.button(p, "Begin", Do::Begin);
@@ -229,6 +232,7 @@ impl Page_<'_> {
         self.field(p, "Seed (same seed, same puzzles)", Field::Seed, &self.m.seed, "random");
         self.relaxed(p);
         self.replaces_save(p);
+        #[cfg(not(target_arch = "wasm32"))]
         self.button(p, "Same network, no server", Do::OpenDoors);
         self.button(p, "Back", Do::Page(Page::Main));
     }
@@ -250,14 +254,14 @@ impl Page_<'_> {
                 self.button(p, "Enter the manor", Do::Enter);
                 self.note(p, "They can join now or while you are already playing.", MUTED);
             }
-            _ => self.heading(p, "Opening the lobby", if self.m.room { "Waking the server. If nobody has played for a while, this can take a minute.".into() } else { "One moment.".into() }),
+            _ => self.heading(p, "Opening the lobby", lobby_wait_hint(self.m.room, self.waking)),
         }
         self.button(p, "Cancel", Do::Cancel);
     }
     fn join(&mut self, p: P) {
         self.heading(p, "Join online game", "Your host sees the code in the lobby and in their pause menu.".into());
         if *self.status == NetStatus::Connecting {
-            self.banner(p, Glyph::Hourglass, format!("Connecting to {}. This can take a minute. If your host is still in the lobby, the game starts as soon as they enter.", self.set.last_address));
+            self.banner(p, Glyph::Hourglass, join_wait_hint(&self.set.last_address, parse_code(&self.set.last_address).is_some(), self.in_room, self.waking));
             self.button(p, "Cancel", Do::Cancel);
             return;
         }
@@ -268,6 +272,16 @@ impl Page_<'_> {
     }
 }
 fn chapter_name(c: Chapter) -> &'static str { match c { Chapter::Study => "Chapter 1: The Study", Chapter::Clocktower => "Chapter 2: The Clocktower", Chapter::Observatory => "Chapter 3: The Observatory", Chapter::Victory => "The End" } }
+fn lobby_wait_hint(room: bool, waking: bool) -> String {
+    if !room { "One moment.".into() }
+    else if waking { "Waking the server. If nobody has played for a while, this can take a minute.".into() }
+    else { "Connecting to the server. One moment.".into() }
+}
+fn join_wait_hint(address: &str, code: bool, in_room: bool, waking: bool) -> String {
+    if in_room { "Your host is still in the lobby. The game starts as soon as they enter.".into() }
+    else if code && waking { format!("Connecting to {address}. The server may be waking up; if nobody has played for a while, this can take a minute.") }
+    else { format!("Connecting to {address}. One moment.") }
+}
 
 fn pause_ui(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>>, s: Res<Session>, status: Res<NetStatus>, q: Query<Entity, With<PauseRoot>>, mut focus: ResMut<Focus>, mut built: Local<String>) {
     let open = *ov == Overlay::Pause && *state.get() != AppState::Menu;
@@ -290,7 +304,7 @@ fn pause_ui(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>
         let guest = s.mode == Mode::Join && !s.owner;
         let leave = if guest { "Leave game" } else { "Save and quit to menu" };
         for (l, d) in [("Resume", Do::Resume), ("Clue journal", Do::Open(Show::Journal)), ("Settings", Do::Open(Show::Settings)), (leave, Do::Leave), (if guest { "Quit" } else { "Save and quit" }, Do::Quit)] {
-            if cfg!(target_os = "ios") && d == Do::Quit { continue; }
+            if TOUCH && d == Do::Quit { continue; }
             let mut b = p.spawn((theme::button(l), d));
             b.entry::<Node>().and_modify(|mut n| n.flex_shrink = 0.0);
             first.get_or_insert(b.id());
@@ -422,15 +436,53 @@ pub struct Save { version: u32, pub era: Era, /// hosted game: Continue opens th
     pub online: bool, /// ... with a join code from the server
     #[serde(default)] pub room: bool, pub game: Game }
 
+#[cfg(target_arch = "wasm32")]
+const WEB_SAVE: &str = "cutaway.save";
+fn load_save() -> Option<Save> {
+    #[cfg(target_arch = "wasm32")]
+    { return load_web(); }
+    #[cfg(not(target_arch = "wasm32"))]
+    data_dir().and_then(|d| load(&d))
+}
+fn write_save(save: &Save) {
+    #[cfg(target_arch = "wasm32")]
+    { if let Err(e) = store_web(save) { warn!("Could not save the game: {e}"); } }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(Err(e)) = data_dir().map(|d| store(&d, save)) { warn!("Could not save the game: {e}"); }
+}
+fn clear_save() {
+    #[cfg(target_arch = "wasm32")]
+    { let _ = web_storage().and_then(|s| s.remove_item(WEB_SAVE).ok()); }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(d) = data_dir() { let _ = std::fs::remove_file(save_path(&d)); }
+}
+#[cfg(target_arch = "wasm32")]
+fn web_storage() -> Option<web_sys::Storage> { web_sys::window()?.local_storage().ok()? }
+#[cfg(target_arch = "wasm32")]
+fn load_web() -> Option<Save> {
+    let raw = web_storage()?.get_item(WEB_SAVE).ok()??;
+    match serde_json::from_str::<Save>(&raw) {
+        Ok(s) if s.version == SAVE_VERSION => (s.game.chapter != Chapter::Victory).then_some(s),
+        _ => { let _ = web_storage().and_then(|s| s.remove_item(WEB_SAVE).ok()); None }
+    }
+}
+#[cfg(target_arch = "wasm32")]
+fn store_web(save: &Save) -> Result<(), String> {
+    let raw = serde_json::to_string(save).map_err(|e| e.to_string())?;
+    web_storage().ok_or_else(|| "no local storage".to_string())?.set_item(WEB_SAVE, &raw).map_err(|_| "local storage refused the save".to_string())
+}
 /// Per-user folder for save files; None when the environment does not say.
+#[cfg(not(target_arch = "wasm32"))]
 fn data_dir() -> Option<PathBuf> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
     if cfg!(any(target_os = "macos", target_os = "ios")) { Some(var("HOME")?.join("Library/Application Support/Cutaway")) }
     else if cfg!(target_os = "windows") { Some(var("APPDATA")?.join("Cutaway")) }
     else { Some(var("XDG_DATA_HOME").or_else(|| Some(var("HOME")?.join(".local/share")))?.join("cutaway")) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn save_path(dir: &Path) -> PathBuf { dir.join("save.json") }
 /// Written next to the old file, then renamed over it: a crash never leaves half a save.
+#[cfg(not(target_arch = "wasm32"))]
 fn store(dir: &Path, save: &Save) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join("save.json.new");
@@ -438,6 +490,7 @@ fn store(dir: &Path, save: &Save) -> std::io::Result<()> {
     std::fs::rename(&tmp, save_path(dir))
 }
 /// Unreadable or outdated saves are set aside as `save.json.bad` instead of being overwritten.
+#[cfg(not(target_arch = "wasm32"))]
 fn load(dir: &Path) -> Option<Save> {
     let path = save_path(dir);
     let bytes = std::fs::read(&path).ok()?;
@@ -460,7 +513,7 @@ fn save_session(s: &Session) {
     if crate::settings::headless() { return; }
     if s.mode == Mode::Join && !s.owner || s.game.chapter == Chapter::Victory { return; }
     let save = Save { version: SAVE_VERSION, era: s.era, online: s.mode != Mode::Solo, room: s.owner, game: s.game.clone() };
-    if let Some(Err(e)) = data_dir().map(|d| store(&d, &save)) { warn!("Could not save the game: {e}"); }
+    write_save(&save);
 }
 fn autosave(time: Res<Time<Real>>, s: Res<Session>, state: Res<State<AppState>>, shot: Option<Res<Shot>>, mut timer: Local<f32>, mut chapter: Local<Option<Chapter>>) {
     if shot.is_some() || crate::settings::headless() || s.mode == Mode::Join && !s.owner || !matches!(state.get(), AppState::Playing | AppState::Victory) { (*timer, *chapter) = (0.0, None); return; }
@@ -469,7 +522,7 @@ fn autosave(time: Res<Time<Real>>, s: Res<Session>, state: Res<State<AppState>>,
     let changed = *chapter != Some(s.game.chapter);
     (*timer, *chapter) = (0.0, Some(s.game.chapter));
     // The story is over: nothing left to continue.
-    if s.game.chapter == Chapter::Victory { if changed && let Some(d) = data_dir() { let _ = std::fs::remove_file(save_path(&d)); } } else { save_session(&s); }
+    if s.game.chapter == Chapter::Victory { if changed { clear_save(); } } else { save_session(&s); }
 }
 fn save_on_exit(mut exit: MessageReader<AppExit>, s: Res<Session>, state: Res<State<AppState>>, shot: Option<Res<Shot>>) { if exit.read().next().is_some() && shot.is_none() && *state.get() == AppState::Playing { save_session(&s); } }
 
@@ -592,4 +645,14 @@ mod tests {
     }
     #[test]
     fn seeds() { assert_eq!(seed_from(" 123 "), 123); assert_eq!(seed_from("Goose"), seed_from("goose")); assert_ne!(seed_from("goose"), seed_from("pigeon")); }
+    #[test]
+    fn connecting_copy_stays_quiet_until_the_server_is_slow() {
+        assert_eq!(lobby_wait_hint(true, false), "Connecting to the server. One moment.");
+        assert!(lobby_wait_hint(true, true).contains("Waking the server"));
+        assert_eq!(lobby_wait_hint(false, true), "One moment.");
+        assert_eq!(join_wait_hint("GOOSE-VALVE-427", true, false, false), "Connecting to GOOSE-VALVE-427. One moment.");
+        assert!(join_wait_hint("GOOSE-VALVE-427", true, false, true).contains("waking up"));
+        assert_eq!(join_wait_hint("192.168.0.4:5924", false, false, true), "Connecting to 192.168.0.4:5924. One moment.");
+        assert!(join_wait_hint("GOOSE-VALVE-427", true, true, true).contains("host is still in the lobby"));
+    }
 }

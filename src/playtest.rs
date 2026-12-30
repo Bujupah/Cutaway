@@ -3,12 +3,15 @@
 //! `--online host` opens a room on the game server and prints its code; `--online CODE` joins it. Each bot plays its own era (headless). Exits with an error if anything cannot be reached.
 use crate::{bridge::{camera::MainCam, input::Mouse, interact::{Hover, Overlaid}}, core::*, kit::PropTag, sim::*, ui::panel::Choice};
 use bevy::{app::ScheduleRunnerPlugin, camera::{NormalizedRenderTarget, RenderTarget, primitives::Aabb}, input::{ButtonState, keyboard::{Key, KeyboardInput}, mouse::MouseButtonInput}, picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput}, prelude::*, render::render_resource::TextureFormat, time::TimeUpdateStrategy, window::ExitCondition, winit::WinitPlugin};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 use crate::{bridge::camera::CamRig, ui::hud::HudBtn};
 
 const PHONE: (u32, u32) = (844, 390);
 fn arg(k: &str) -> Option<String> { let a: Vec<String> = std::env::args().collect(); a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned() }
-pub fn wanted() -> bool { std::env::args().any(|a| a == "--playtest") }
+pub fn wanted() -> bool {
+    if cfg!(target_arch = "wasm32") { false } else { std::env::args().any(|a| a == "--playtest") }
+}
 fn online_run() -> bool { arg("--online").is_some() }
 pub fn add(app: &mut App) {
     app.add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() }).disable::<WinitPlugin>())

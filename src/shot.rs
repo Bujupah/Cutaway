@@ -8,6 +8,7 @@ use std::time::Duration;
 #[derive(Resource, Clone, Debug)]
 pub struct Shot { out: String, chapter: Chapter, era: Era, steps: String, yaw: f32, zoom: f32, at: Option<Vec3>, ui: String, secs: f32, size: (u32, u32), both: bool }
 pub fn parse_args() -> Option<Shot> {
+    if cfg!(target_arch = "wasm32") { return None; }
     let a: Vec<String> = std::env::args().collect();
     let get = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned();
     let size = get("--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((1280, 800));

@@ -55,6 +55,8 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<Controls>().init_resource::<Analog>().init_resource::<Mouse>()
         .add_systems(PreUpdate, read.after(bevy::input::InputSystems))
         .add_systems(Update, pointer.in_set(Flow::Input));
+    #[cfg(target_arch = "wasm32")]
+    app.add_systems(Update, super::ios::pointer.after(pointer).in_set(Flow::Input));
 }
 fn read(time: Res<Time<Real>>, keys: Res<ButtonInput<KeyCode>>, s: Res<crate::settings::Settings>, focus: Option<Res<InputFocus>>, editing: Query<(), With<EditableText>>, pads: Query<&Gamepad>, mut c: ResMut<Controls>, mut analog: ResMut<Analog>, mut repeat: Local<[f32; 4]>) {
     c.just.clear(); c.held.clear();

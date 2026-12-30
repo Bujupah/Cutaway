@@ -5,16 +5,29 @@
 //! rebuild the room if it was restarted meanwhile.
 use crate::core::{AppState, Authoritative, Flow, Intent, Mode, Overlay, Session, StartGame};
 use crate::net::{NetCmd, NetSet, NetStatus};
-use crate::sim::{Chapter, Era, Game, wire::{MAX_MESSAGE, PATH, SILENCE_SECS, Seat, ToPlayer, ToServer, fingerprint, sanitize, version}};
+use crate::sim::{Chapter, Era, Game, wire::{PATH, Seat, ToPlayer, ToServer, fingerprint, sanitize, version}};
 use bevy::prelude::*;
-use std::{collections::VecDeque, io::ErrorKind, net::{TcpStream, ToSocketAddrs}, sync::{Mutex, mpsc}, time::{Duration, Instant}};
+use std::{collections::VecDeque, sync::{Mutex, mpsc}};
+#[cfg(not(target_arch = "wasm32"))]
+use web_time::Instant;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::sim::wire::{MAX_MESSAGE, SILENCE_SECS};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{io::ErrorKind, net::{TcpStream, ToSocketAddrs}};
+#[cfg(not(target_arch = "wasm32"))]
 use tungstenite::{Message as Frame, WebSocket, protocol::WebSocketConfig, stream::MaybeTlsStream};
 
 /// How long to keep trying after losing a running game.
 const GIVE_UP_SECS: f32 = 90.0;
+#[cfg(not(target_arch = "wasm32"))]
 const CONNECT: Duration = Duration::from_secs(8);
 /// Free hosting puts idle servers to sleep; the first visitor waits while one wakes up.
+#[cfg(not(target_arch = "wasm32"))]
 const WAKE: Duration = Duration::from_secs(75);
+/// An awake server answers well before this; longer means it is asleep or unreachable.
+const WAKE_HINT: f32 = 4.0;
 /// A game younger than this still shows the intro.
 const INTRO_MS: u64 = 5000;
 
@@ -31,10 +44,14 @@ struct Link { out: mpsc::Sender<ToServer>, events: Mutex<mpsc::Receiver<Event>> 
 #[derive(Resource)] pub struct Server(pub String);
 #[derive(Resource, Default)]
 pub struct Online { link: Option<Link>, /// what to say after connecting for the first time
-    first: Option<ToServer>, seat: Option<Seat>, inbox: VecDeque<Event>, open: bool, synced: bool, resyncing: bool, entered: bool, lost: f32, retry: f32 }
+    first: Option<ToServer>, seat: Option<Seat>, inbox: VecDeque<Event>, open: bool, linked: bool, synced: bool, resyncing: bool, entered: bool, lost: f32, retry: f32, waited: f32 }
 impl Online {
     pub fn in_room(&self) -> bool { self.seat.is_some() }
     fn busy(&self) -> bool { self.link.is_some() || self.seat.is_some() || self.first.is_some() }
+    /// Socket is up and the guest is only waiting for the host to start.
+    pub fn waiting_for_host(&self) -> bool { self.open && self.seat.as_ref().is_some_and(|s| !s.owner && !s.began) }
+    /// Handshake is taking long enough that the server is probably asleep or down.
+    pub fn waking(&self) -> bool { self.busy() && !self.linked && self.waited >= WAKE_HINT }
 }
 
 pub fn plugin(app: &mut App) {
@@ -44,11 +61,23 @@ pub fn plugin(app: &mut App) {
 /// The public server (server/README.md).
 const PUBLIC: &str = "wss://cutaway-server.onrender.com";
 /// Where the server is: CUTAWAY_SERVER when starting the game, else CUTAWAY_SERVER when it was built, else the public one.
+/// The browser build talks to the same host that served `/web`.
 pub fn server_url() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(url) = page_server() { return url; }
+    }
     let u = std::env::var("CUTAWAY_SERVER").ok().filter(|u| !u.trim().is_empty()).or_else(|| option_env!("CUTAWAY_SERVER").map(Into::into)).unwrap_or_else(|| PUBLIC.into());
     let u = u.trim().trim_end_matches('/').replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
     let u = if u.contains("://") { u } else { format!("wss://{u}") };
     if u.ends_with(PATH) { u } else { u + PATH }
+}
+#[cfg(target_arch = "wasm32")]
+fn page_server() -> Option<String> {
+    let loc = web_sys::window()?.location();
+    let host = loc.host().ok().filter(|h| !h.is_empty())?;
+    let proto = if loc.protocol().ok().as_deref() == Some("https:") { "wss" } else { "ws" };
+    Some(format!("{proto}://{host}{PATH}"))
 }
 
 fn commands(mut net: MessageReader<NetCmd>, mut cmds: MessageReader<RoomCmd>, mut o: ResMut<Online>, mut s: ResMut<Session>, mut status: ResMut<NetStatus>, state: Res<State<AppState>>) {
@@ -71,6 +100,8 @@ fn commands(mut net: MessageReader<NetCmd>, mut cmds: MessageReader<RoomCmd>, mu
 fn run(time: Res<Time<Real>>, server: Res<Server>, mut o: ResMut<Online>, mut s: ResMut<Session>, mut status: ResMut<NetStatus>, state: Res<State<AppState>>, mut next: ResMut<NextState<AppState>>, mut overlay: ResMut<Overlay>,
     mut local: MessageReader<Intent>, mut start: MessageWriter<StartGame>, mut out: MessageWriter<Authoritative>) {
     if !o.busy() { local.clear(); return; }
+    #[cfg(target_arch = "wasm32")]
+    pump();
     let o = &mut *o;
     let Err(why) = step(o, &server.0, time.delta_secs(), &mut s, &state, &mut local, &mut start, &mut out) else {
         let now = match o.seat.as_ref().filter(|_| o.open) {
@@ -97,6 +128,7 @@ fn step(o: &mut Online, url: &str, dt: f32, s: &mut Session, state: &State<AppSt
         o.retry -= dt;
         if o.retry <= 0.0 { o.link = Some(connect(url.into())); o.retry = 2.0; }
     }
+    if o.linked { o.waited = 0.0; } else { o.waited += dt; }
     if o.seat.is_some() && !o.open { o.lost += dt; }
     if o.lost > GIVE_UP_SECS { return Err("The game server cannot be reached any more.".into()); }
     if let Some(l) = &o.link { while let Ok(e) = l.events.lock().unwrap().try_recv() { o.inbox.push_back(e); } }
@@ -105,6 +137,7 @@ fn step(o: &mut Online, url: &str, dt: f32, s: &mut Session, state: &State<AppSt
     while let Some(e) = o.inbox.pop_front() {
         match e {
             Event::Open => {
+                o.linked = true;
                 say(o, ToServer::Hello { version: version() });
                 match &o.seat {
                     Some(seat) => { let game = (o.synced || seat.owner).then(|| match &o.first { Some(ToServer::Create { game, .. }) if !o.synced => game.clone(), _ => Box::new(s.game.clone()) }); say(o, ToServer::Rejoin { seat: seat.clone(), game }); }
@@ -113,7 +146,7 @@ fn step(o: &mut Online, url: &str, dt: f32, s: &mut Session, state: &State<AppSt
             }
             Event::Lost(why) => {
                 if o.seat.is_none() { return Err(why.into()); }
-                (o.link, o.open, s.partner) = (None, false, false);
+                (o.link, o.open, o.linked, s.partner) = (None, false, false, false);
                 o.inbox.clear();
             }
             Event::Got(m) => match *m {
@@ -137,10 +170,16 @@ fn step(o: &mut Online, url: &str, dt: f32, s: &mut Session, state: &State<AppSt
     Ok(())
 }
 
-// ---- the socket thread ----
+// ---- the socket ----
 
 const NO_SERVER: &str = "The game server does not answer. Check your internet connection, or try again in a minute.";
+#[cfg(not(target_arch = "wasm32"))]
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
+#[cfg(target_arch = "wasm32")]
+fn connect(url: String) -> Link { web::connect(url) }
+#[cfg(target_arch = "wasm32")]
+fn pump() { web::pump(); }
+#[cfg(not(target_arch = "wasm32"))]
 fn connect(url: String) -> Link {
     let (out, orders) = mpsc::channel();
     let (tell, events) = mpsc::channel();
@@ -153,7 +192,9 @@ fn connect(url: String) -> Link {
     });
     Link { out, events: Mutex::new(events) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn tcp(ws: &Socket) -> Option<&TcpStream> { match ws.get_ref() { MaybeTlsStream::Plain(s) => Some(s), MaybeTlsStream::Rustls(s) => Some(&s.sock), _ => None } }
+#[cfg(not(target_arch = "wasm32"))]
 fn dial(url: &str) -> Result<Socket, String> {
     // rustls refuses to guess when a dependency brings in a second crypto backend, so name one.
     #[cfg(not(target_os = "ios"))]
@@ -180,6 +221,7 @@ fn dial(url: &str) -> Result<Socket, String> {
     }
     Err(last)
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn talk(mut ws: Socket, orders: &mpsc::Receiver<ToServer>, tell: &mpsc::Sender<Event>) -> &'static str {
     const LOST: &str = "The connection to the game server was lost.";
     let mut heard = Instant::now();
@@ -205,12 +247,98 @@ fn talk(mut ws: Socket, orders: &mpsc::Receiver<ToServer>, tell: &mpsc::Sender<E
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use super::*;
+    use std::cell::RefCell;
+    use wasm_bindgen::{JsCast, closure::Closure};
+    use web_sys::{BinaryType, MessageEvent, WebSocket};
+
+    thread_local! {
+        static SOCK: RefCell<Option<WebSocket>> = const { RefCell::new(None) };
+        static ORDERS: RefCell<Option<mpsc::Receiver<ToServer>>> = const { RefCell::new(None) };
+        static TELL: RefCell<Option<mpsc::Sender<Event>>> = const { RefCell::new(None) };
+    }
+
+    pub fn connect(url: String) -> Link {
+        close();
+        let (out, orders) = mpsc::channel();
+        let (tell, events) = mpsc::channel();
+        ORDERS.with(|o| *o.borrow_mut() = Some(orders));
+        TELL.with(|t| *t.borrow_mut() = Some(tell.clone()));
+        match WebSocket::new(&url) {
+            Ok(ws) => {
+                ws.set_binary_type(BinaryType::Arraybuffer);
+                let open = tell.clone();
+                let onopen = Closure::<dyn FnMut()>::new(move || { let _ = open.send(Event::Open); });
+                ws.set_onopen(Some(onopen.as_ref().unchecked_ref()));
+                onopen.forget();
+                let heard = tell.clone();
+                let onmessage = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
+                    if let Some(text) = ev.data().as_string() {
+                        match serde_json::from_str(&text) {
+                            Ok(m) => { let _ = heard.send(Event::Got(Box::new(m))); }
+                            Err(e) => { warn!("Unreadable message from the game server: {e}"); let _ = heard.send(Event::Lost("The connection to the game server was lost.")); }
+                        }
+                    }
+                });
+                ws.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
+                onmessage.forget();
+                let lost = tell.clone();
+                let onclose = Closure::<dyn FnMut()>::new(move || {
+                    let _ = lost.send(Event::Lost("The connection to the game server was lost."));
+                });
+                ws.set_onclose(Some(onclose.as_ref().unchecked_ref()));
+                onclose.forget();
+                let fail = tell;
+                let onerror = Closure::<dyn FnMut()>::new(move || {
+                    let _ = fail.send(Event::Lost(NO_SERVER));
+                });
+                ws.set_onerror(Some(onerror.as_ref().unchecked_ref()));
+                onerror.forget();
+                SOCK.with(|s| *s.borrow_mut() = Some(ws));
+            }
+            Err(e) => {
+                warn!("Game server {url}: {e:?}");
+                let _ = tell.send(Event::Lost(NO_SERVER));
+            }
+        }
+        Link { out, events: Mutex::new(events) }
+    }
+
+    pub fn pump() {
+        SOCK.with(|s| {
+            let sock = s.borrow();
+            let Some(ws) = sock.as_ref() else { return };
+            if ws.ready_state() != WebSocket::OPEN { return; }
+            ORDERS.with(|o| {
+                let orders = o.borrow();
+                let Some(orders) = orders.as_ref() else { return };
+                loop {
+                    match orders.try_recv() {
+                        Ok(m) => if let Ok(t) = serde_json::to_string(&m) { let _ = ws.send_with_str(&t); },
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => { let _ = ws.close(); break; }
+                    }
+                }
+            });
+        });
+    }
+
+    fn close() {
+        SOCK.with(|s| { if let Some(ws) = s.borrow_mut().take() { let _ = ws.close(); } });
+        ORDERS.with(|o| *o.borrow_mut() = None);
+        TELL.with(|t| *t.borrow_mut() = None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! Whole headless games talking to the real server on localhost.
     use super::*;
     use crate::sim::Action;
     use bevy::state::app::StatesPlugin;
+    use std::io::ErrorKind;
 
     struct Srv(Option<tokio::runtime::Runtime>, u16);
     fn serve(port: u16) -> Srv {
@@ -297,5 +425,31 @@ mod tests {
             b.world_mut().write_message(RoomCmd::Create { game: Box::new(Game::new(1)), era: Era::Curator });
             until("no server", &mut [&mut b], |x| failed(x[0], "does not answer"));
         }
+    }
+    #[test] fn waking_hint_stays_off_until_the_handshake_is_slow() {
+        let hang = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = hang.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            hang.set_nonblocking(true).ok();
+            loop {
+                match hang.accept() {
+                    Ok((s, _)) => held.push(s),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
+                    Err(_) => break,
+                }
+            }
+        });
+        let mut a = app(format!("ws://127.0.0.1:{port}{PATH}"));
+        a.world_mut().write_message(RoomCmd::Create { game: Box::new(Game::new(1)), era: Era::Curator });
+        a.update();
+        assert!(!a.world().resource::<Online>().waking(), "a short wait still looks like loading");
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs_f32(WAKE_HINT + 0.3) {
+            a.update();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(a.world().resource::<Online>().waking(), "a silent server should look asleep");
+        assert_eq!(status(&a), NetStatus::Connecting);
     }
 }

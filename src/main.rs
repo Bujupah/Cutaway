@@ -7,9 +7,11 @@ mod core;
 mod face;
 mod intro;
 mod kit;
+#[cfg_attr(target_arch = "wasm32", path = "net_web.rs")]
 mod net;
 mod online;
 mod palette;
+mod platform;
 mod playtest;
 mod rooms;
 mod settings;
@@ -21,6 +23,8 @@ use bevy::prelude::*;
 use cutaway_sim as sim;
 
 fn main() -> AppExit {
+    #[cfg(target_arch = "wasm32")]
+    console_error_panic_hook::set_once();
     let shot = shot::parse_args();
     let mut app = App::new();
     if playtest::wanted() { playtest::add(&mut app); }
@@ -31,10 +35,16 @@ fn main() -> AppExit {
             app.add_plugins(DefaultPlugins.set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "Cutaway".into(),
-                    #[cfg(not(target_os = "ios"))]
+                    #[cfg(all(not(target_os = "ios"), not(target_arch = "wasm32")))]
                     resolution: (1280, 800).into(),
                     #[cfg(target_os = "ios")]
                     mode: bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Primary),
+                    #[cfg(target_arch = "wasm32")]
+                    canvas: Some("#cutaway".into()),
+                    #[cfg(target_arch = "wasm32")]
+                    fit_canvas_to_parent: true,
+                    #[cfg(target_arch = "wasm32")]
+                    prevent_default_event_handling: false,
                     prefers_status_bar_hidden: true,
                     prefers_home_indicator_hidden: true,
                     ..default()

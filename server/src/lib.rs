@@ -1,6 +1,7 @@
 //! Cutaway's online game server. `rooms.rs` holds the games; this file is the network around them.
 pub mod live;
 pub mod rooms;
+pub mod web;
 use axum::{Router, extract::{State, WebSocketUpgrade, ws::{Message, WebSocket}}, response::Response, routing::get};
 use cutaway_sim::wire::*;
 use futures_util::{SinkExt, StreamExt};
@@ -40,6 +41,9 @@ pub async fn serve(listener: TcpListener, config: Config) -> std::io::Result<()>
         .route("/live", get(live::page))
         .route("/live.json", get(live::snapshot))
         .route("/live/events", get(live::events))
+        .route("/web", get(web::redirect))
+        .route("/web/", get(web::file))
+        .route("/web/{*path}", get(web::file))
         .route(PATH, get(upgrade))
         .with_state(s);
     let r = axum::serve(listener, app).await;

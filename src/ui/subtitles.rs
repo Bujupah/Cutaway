@@ -102,7 +102,7 @@ fn draw(q: Res<Speech>, set: Res<Settings>, state: Res<State<AppState>>, ov: Res
     let (bg, line) = if set.high_contrast { (Color::BLACK, Color::WHITE) } else { (Color::srgba(0.02, 0.03, 0.04, 0.9), Color::srgba(1.0, 0.83, 0.48, 0.35)) };
     for (mut b, mut l) in &mut paint { b.0 = bg; *l = BorderColor::all(line); }
     for (mut t, tag, more) in &mut text {
-        t.0 = if tag { key.0.as_ref().map(|p| p.tag.clone()).unwrap_or_default() } else if more && cfg!(target_os = "ios") { "Tap to continue".into() } else if more { format!("{} or click to continue", super::hud::key_name(key_for(Act::Confirm, &set.bindings))) } else { key.1.clone() };
+        t.0 = if tag { key.0.as_ref().map(|p| p.tag.clone()).unwrap_or_default() } else if more && crate::platform::TOUCH { "Tap to continue".into() } else if more { format!("{} or click to continue", super::hud::key_name(key_for(Act::Confirm, &set.bindings))) } else { key.1.clone() };
     }
     for mut b in &mut body { b.0 = key.0.as_ref().map(|p| p.text.clone()).unwrap_or_default(); }
     *last = Some(key);

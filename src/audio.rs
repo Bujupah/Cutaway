@@ -6,7 +6,8 @@
 //! inside the audio thread, so the two arrangements can never drift apart.
 use crate::{core::*, settings::Settings, sim::{Chapter, Effect, Era, Sfx}, ui::{focus::{Btn, Focus, Pressed}, subtitles::{ClearSpeech, Speak}}};
 use bevy::{audio::{AddAudioSource, ChannelCount, SampleRate, Source, Volume}, picking::hover::Hovered, platform::collections::HashMap, prelude::*, tasks::AsyncComputeTaskPool};
-use std::{collections::VecDeque, sync::{Arc, Mutex, atomic::{AtomicU32, Ordering::Relaxed}, mpsc::{Receiver, Sender, channel}}, time::{Duration, Instant}};
+use std::{collections::VecDeque, sync::{Arc, Mutex, atomic::{AtomicU32, Ordering::Relaxed}, mpsc::{Receiver, Sender, channel}}, time::Duration};
+use web_time::Instant;
 
 mod dsp;
 mod music;

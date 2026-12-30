@@ -6,14 +6,19 @@ use bevy::{
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
     ui_widgets::ScrollArea,
-    window::{PrimaryWindow, RawHandleWrapper},
 };
+#[cfg(target_os = "ios")]
+use bevy::window::{PrimaryWindow, RawHandleWrapper};
+#[cfg(target_os = "ios")]
 use raw_window_handle::RawWindowHandle;
 
 pub fn plugin(app: &mut App) {
-    app.add_observer(attach_scene).add_observer(scroll);
+    #[cfg(target_os = "ios")]
+    app.add_observer(attach_scene);
+    app.add_observer(scroll);
 }
 
+#[cfg(target_os = "ios")]
 fn attach_scene(
     event: On<Insert<RawHandleWrapper>>,
     windows: Query<&RawHandleWrapper, With<PrimaryWindow>>,
@@ -67,6 +72,13 @@ pub fn pointer(
     mut controls: ResMut<Controls>,
     mut zoom: MessageWriter<PinchGesture>,
 ) {
+    // Desktop browsers still drive the diorama with a mouse. Leave that state
+    // alone until a finger actually lands.
+    #[cfg(target_arch = "wasm32")]
+    if touches.iter().next().is_none() && !touches.any_just_pressed() && !touches.any_just_released() {
+        events.clear();
+        return;
+    }
     *mouse = Mouse::default();
     // Bevy retains the previous event's delta until the next touch event.
     // Holding still after a pinch must not keep zooming on idle frames.

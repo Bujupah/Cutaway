@@ -250,3 +250,26 @@ fn http_get(port: u16, path: &str) -> String {
     assert!(events.contains("text/event-stream"), "{events}");
     drop((a, b));
 }
+#[test] fn web_path_serves_the_browser_build() {
+    let dir = std::env::temp_dir().join(format!("cutaway-web-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    std::fs::write(dir.join("index.html"), "<!DOCTYPE html><title>Cutaway</title>").unwrap();
+    std::fs::write(dir.join("cutaway_bg.wasm"), b"\0asm").unwrap();
+    // The server reads CUTAWAY_WEB on each request.
+    unsafe { std::env::set_var("CUTAWAY_WEB", &dir); }
+    let s = start(0, Config::default());
+    let redirect = http_get(s.port, "/web");
+    assert!(redirect.contains("308") || redirect.contains("301") || redirect.to_ascii_lowercase().contains("location: /web/"), "{redirect}");
+    let page = http_get(s.port, "/web/");
+    assert!(page.contains("200"), "{page}");
+    assert!(page.contains("text/html"), "{page}");
+    assert!(page.contains("Cutaway"), "{page}");
+    let wasm = http_get(s.port, "/web/cutaway_bg.wasm");
+    assert!(wasm.contains("200"), "{wasm}");
+    assert!(wasm.contains("application/wasm"), "{wasm}");
+    let sneak = http_get(s.port, "/web/../Cargo.toml");
+    assert!(sneak.contains("404") || sneak.contains("400"), "{sneak}");
+    unsafe { std::env::remove_var("CUTAWAY_WEB"); }
+    let _ = std::fs::remove_dir_all(&dir);
+}

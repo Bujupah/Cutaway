@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: cutaway-server
+    runtime: image
+    plan: free
+    region: frankfurt
+    healthCheckPath: /health
+    image:
+      url: ghcr.io/bujupah/cutaway-server:latest
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
