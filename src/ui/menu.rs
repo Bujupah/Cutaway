@@ -54,7 +54,7 @@ impl Default for Era1 { fn default() -> Self { Self(Era::Curator) } }
 #[derive(Resource, Default)] struct Backdrop(Option<bool>);
 
 pub fn plugin(app: &mut App) {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     app.add_systems(Last, save_on_suspend);
     // For screenshots of the other pages.
     let page = if cfg!(debug_assertions) { match std::env::var("CUTAWAY_PAGE").as_deref() { Ok("local") | Ok("solo") => Page::Local, Ok("online") | Ok("host") | Ok("join") => Page::Online, Ok("lobby") => Page::Lobby, Ok("name") => Page::Name, _ => Page::Main } } else { Page::Main };
@@ -173,7 +173,7 @@ fn menu_ui(compact: Res<theme::Layout>, mut commands: Commands, state: Res<State
                     (icons.1.profile.clone(), format!("Profile / {}", settings::display_name(&set)), Do::Page(Page::Name)),
                     (icons.get(Glyph::Gear), "Settings".into(), Do::Open(Show::Settings)),
                     (icons.get(Glyph::Book), "Credits".into(), Do::Open(Show::Credits)),
-                    #[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
+                    #[cfg(not(any(target_os = "ios", target_os = "android", target_arch = "wasm32")))]
                     (icons.1.power.clone(), "Quit".into(), Do::Quit),
                 ] {
                     let button = p.spawn((theme::tool(image, tip), act));
@@ -643,6 +643,10 @@ fn store_web(save: &Save) -> Result<(), String> {
 /// Per-user folder for save files; None when the environment does not say.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "android")]
+    if let Some(app) = bevy::android::ANDROID_APP.get() {
+        return app.internal_data_path();
+    }
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
     if cfg!(any(target_os = "macos", target_os = "ios")) { Some(var("HOME")?.join("Library/Application Support/Cutaway")) }
     else if cfg!(target_os = "windows") { Some(var("APPDATA")?.join("Cutaway")) }
@@ -672,7 +676,7 @@ fn load(dir: &Path) -> Option<Save> {
         }
     }
 }
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn save_on_suspend(mut events: MessageReader<bevy::window::AppLifecycle>, state: Res<State<AppState>>, s: Res<Session>) {
     if events.read().any(|e| matches!(e, bevy::window::AppLifecycle::WillSuspend)) && *state.get() == AppState::Playing {
         save_session(&s);

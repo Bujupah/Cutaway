@@ -1,9 +1,9 @@
 //! Rebindable input map plus the shared pointer state. (Owner: bridge agent; `Act` and `Controls` are stable.)
 use crate::core::*;
 use bevy::{input_focus::InputFocus, prelude::*, text::EditableText};
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use bevy::{input::mouse::AccumulatedMouseMotion, picking::{hover::HoverMap, pointer::PointerId}, window::PrimaryWindow};
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub use super::ios::pointer;
 use std::collections::HashSet;
 /// Abstract actions, produced from keyboard and gamepad through the player's bindings.
@@ -44,11 +44,11 @@ pub struct Mouse { /// logical pixels, None outside the window
     pub pos: Option<Vec2>, /// over the diorama: no UI underneath, no overlay, game running
     pub world: bool, pub delta: Vec2, /// left, right, middle: pressed and released on the spot this frame
     pub click: [bool; 3], /// moved more than a few pixels since the press
-    pub drag: [bool; 3], #[cfg(not(target_os = "ios"))] start: [Option<Vec2>; 3] }
-#[cfg(not(target_os = "ios"))]
+    pub drag: [bool; 3], #[cfg(not(any(target_os = "ios", target_os = "android")))] start: [Option<Vec2>; 3] }
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
 /// Pixels the pointer may travel before a press becomes a drag.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 const SLOP: f32 = 6.0;
 
 pub fn plugin(app: &mut App) {
@@ -100,7 +100,7 @@ fn repeat_edge(timer: &mut f32, down: bool, dt: f32) -> bool {
     false
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn pointer(window: Query<&Window, With<PrimaryWindow>>, buttons: Res<ButtonInput<MouseButton>>, motion: Res<AccumulatedMouseMotion>, hover: Option<Res<HoverMap>>, nodes: Query<(), With<Node>>, ov: Res<Overlay>, state: Res<State<AppState>>, mut m: ResMut<Mouse>) {
     if let Ok(w) = window.single() { m.pos = w.cursor_position(); }
     let over_ui = hover.is_some_and(|h| h.get(&PointerId::Mouse).is_some_and(|hits| hits.keys().any(|e| nodes.contains(*e))));

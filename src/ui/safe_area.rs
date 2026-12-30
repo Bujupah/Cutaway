@@ -44,7 +44,7 @@ pub fn plugin(app: &mut App) {
 }
 
 pub(super) fn refresh(
-    shot: Option<Res<crate::shot::Shot>>,
+    #[cfg(not(target_os = "android"))] shot: Option<Res<crate::shot::Shot>>,
     mut area: ResMut<SafeArea>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut last_size: Local<Vec2>,
@@ -53,6 +53,9 @@ pub(super) fn refresh(
     #[cfg(target_os = "ios")] _main_thread: bevy::ecs::system::NonSendMarker,
 ) {
     let size = windows.single().map(|w| Vec2::new(w.width(), w.height())).unwrap_or(Vec2::ZERO);
+    #[cfg(target_os = "android")]
+    let next = crate::android_bridge::insets(windows.single().map_or(1., Window::scale_factor));
+    #[cfg(not(target_os = "android"))]
     let next = shot.map_or_else(read, |s| s.safe);
     let rotated = last_size.x > 0.0 && size.x > 0.0 && ((size.x - last_size.y).abs() < 1.0 && (size.y - last_size.x).abs() < 1.0);
     // Rotation can report an empty rectangle for a frame. Keep the last good insets.
@@ -72,6 +75,7 @@ fn apply_pad(area: Res<SafeArea>, scale: Res<UiScale>, mut q: Query<(&SafePad, &
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn read() -> SafeArea {
     #[cfg(target_os = "ios")]
     { ios() }

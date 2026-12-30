@@ -1,0 +1,26 @@
+Cutaway • iPhone and iPad
+Two eras. One Mac for setup.
+
+The game is already built. Use Xcode on a Mac to sign it for your own
+iPhone or iPad running iOS or iPadOS 16 or later.
+
+1. Unzip the entire folder and keep it together. Open
+   packaging/Cutaway.xcodeproj in Xcode. Sign in with your Apple Account
+   under Xcode > Settings > Accounts if needed.
+2. Connect and unlock your device. If prompted, trust your Mac and enable
+   Developer Mode under Settings > Privacy & Security on the device.
+   Follow the restart and confirmation prompts.
+3. In Xcode, select the Cutaway project, then the Cutaway target. Under
+   Signing & Capabilities, leave automatic signing on and select your team.
+   A free Personal Team works. Choose a unique bundle identifier such as
+   com.yourname.cutaway. Keep that identifier when updating to retain saves.
+4. Choose your connected device as the destination and press Command-R.
+   If iOS asks you to trust a developer, open Settings > General >
+   VPN & Device Management. Trust only your own developer profile, then
+   open Cutaway. Turn your device sideways and say hello to the goose.
+
+A free Personal Team profile expires after seven days. Run the same
+project again to renew it. Keep the app installed to preserve progress.
+
+https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device
+https://developer.apple.com/help/account/basics/about-your-developer-account/

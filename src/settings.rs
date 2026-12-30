@@ -3,7 +3,7 @@ use bevy::{prelude::*, settings::{ReflectSettingsGroup, SettingsGroup, SettingsP
 
 #[derive(Resource, SettingsGroup, Reflect, Clone, Debug, PartialEq)]
 #[reflect(Resource, SettingsGroup, Default)]
-#[cfg_attr(target_os = "ios", derive(serde::Serialize, serde::Deserialize), serde(default))]
+#[cfg_attr(any(target_os = "ios", target_os = "android"), derive(serde::Serialize, serde::Deserialize), serde(default))]
 pub struct Settings {
     pub master: f32, pub music: f32, pub sfx: f32, pub voice: f32,
     pub muted: bool,
@@ -37,22 +37,22 @@ pub fn plugin(app: &mut App) {
         else if headless() { "com.cutaway.game.test" } else { "com.cutaway.game" };
     // SettingsPlugin discovers groups at build time, before Startup.
     app.register_type::<Settings>().add_plugins(SettingsPlugin::new(key)).init_resource::<Settings>();
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     if !headless() {
-        app.add_systems(PreStartup, load_ios).add_systems(Last, save_ios);
+        // The initial menu state can run before PreStartup. Give it the saved
+        // profile before it chooses between the welcome dialog and main menu.
+        if let Some(dir) = crate::ui::menu::data_dir()
+            && let Ok(raw) = std::fs::read(dir.join("settings.json"))
+            && let Ok(saved) = serde_json::from_slice::<Settings>(&raw) {
+            app.insert_resource(saved);
+        }
+        app.add_systems(Last, save_mobile);
     }
 }
 
-// Bevy 0.20 has no preferences_dir on iOS. Keep the same Settings schema in
-// Application Support, independent of the per-campaign save (deleted on victory).
-#[cfg(target_os = "ios")]
-fn load_ios(mut settings: ResMut<Settings>) {
-    if let Some(dir) = crate::ui::menu::data_dir()
-        && let Ok(raw) = std::fs::read(dir.join("settings.json"))
-        && let Ok(saved) = serde_json::from_slice(&raw) { *settings = saved; }
-}
-#[cfg(target_os = "ios")]
-fn save_ios(settings: Res<Settings>, mut saved: Local<Option<Settings>>) {
+// Mobile settings live in app-private storage, independent of the campaign save.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn save_mobile(settings: Res<Settings>, mut saved: Local<Option<Settings>>) {
     if !settings.is_changed() || saved.as_ref() == Some(&*settings) { return; }
     let Some(dir) = crate::ui::menu::data_dir() else { return };
     let save = || -> std::io::Result<()> {
