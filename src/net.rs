@@ -10,7 +10,7 @@
 //! SECURITY: this is for LAN / port-forwarded play with a friend. The netcode key is a constant compiled into the game, so
 //! packets are protected against accidents and strangers' noise, but this is NOT secret-grade authentication or privacy: anybody
 //! with the game who can reach the port can take the free seat. Guest input is therefore treated as hostile (see `sanitize`).
-use crate::core::{AppState, Authoritative, Flow, GameReset, Intent, Mode, Overlay, Session, StartGame};
+use crate::core::{AppState, Authoritative, Flow, GameReset, Intent, Mode, Overlay, OverlayStack, Session, StartGame};
 use crate::sim::{Action, Era, Game, Stamped, wire::{fingerprint, sanitize}};
 use bevy::prelude::*;
 use lightyear::prelude::client::{NetcodeClient, NetcodeClientPlugin, NetcodeConfig as ClientNetcodeConfig};
@@ -263,7 +263,7 @@ fn new_client(addr: SocketAddr, commands: &mut Commands) -> Result<Entity, Strin
 
 type HostLinks<'w, 's> = Query<'w, 's, (&'static mut MessageSender<ToHost>, Option<&'static mut MessageReceiver<ToGuest>>, Has<Connected>, Option<&'static Disconnected>), With<Client>>;
 
-fn join_receive(time: Res<Time<Real>>, mut net: ResMut<Net>, mut status: ResMut<NetStatus>, mut s: ResMut<Session>, state: Res<State<AppState>>, mut next: ResMut<NextState<AppState>>, mut overlay: ResMut<Overlay>,
+fn join_receive(time: Res<Time<Real>>, mut net: ResMut<Net>, mut status: ResMut<NetStatus>, mut s: ResMut<Session>, state: Res<State<AppState>>, mut next: ResMut<NextState<AppState>>, mut overlay: ResMut<Overlay>, mut stack: ResMut<OverlayStack>,
     mut links: HostLinks, mut local: MessageReader<Intent>, mut start: MessageWriter<StartGame>, mut out: MessageWriter<Authoritative>, mut commands: Commands) {
     let Role::Join(j) = &mut net.role else { local.clear(); return };
     let Err(why) = join_step(j, time.delta_secs(), &mut status, &mut s, &mut links, &mut local, &mut start, &mut out, &mut commands) else { return };
@@ -271,7 +271,7 @@ fn join_receive(time: Res<Time<Real>>, mut net: ResMut<Net>, mut status: ResMut<
     s.partner = false;
     if *state.get() == AppState::Victory { *status = NetStatus::Offline; return; } // the host closing the game must not cut the finale short
     *status = NetStatus::Failed(why);
-    if *state.get() != AppState::Menu { next.set(AppState::Menu); *overlay = Overlay::None; }
+    if *state.get() != AppState::Menu { next.set(AppState::Menu); stack.clear(&mut overlay); }
 }
 
 /// One frame as a guest. `Err` = the connection is over, with the text for the player.

@@ -30,6 +30,13 @@
         height: 100%;
         outline: none;
       }
+      #safe-probe {
+        position: fixed;
+        inset: 0;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+        visibility: hidden;
+        pointer-events: none;
+      }
       #boot {
         position: fixed;
         inset: 0;
@@ -51,6 +58,15 @@
       <small>Two Eras. One Brain Cell. Play in landscape.</small>
     </div>
     <canvas id="cutaway"></canvas>
+    <div id="safe-probe"></div>
+    <script>
+      window.cutawaySafeArea = function () {
+        var probe = document.getElementById("safe-probe");
+        if (!probe) return [0, 0, 0, 0];
+        var s = getComputedStyle(probe);
+        return [parseFloat(s.paddingLeft) || 0, parseFloat(s.paddingTop) || 0, parseFloat(s.paddingRight) || 0, parseFloat(s.paddingBottom) || 0];
+      };
+    </script>
     <script type="module">
       import init from "./cutaway.js";
       const boot = document.getElementById("boot");

@@ -1,7 +1,7 @@
 //! In-game HUD: era badge, chapter gears, inventory, toasts, banners, control hints, chat. (Owner: hud agent.)
 use super::{focus::{Btn, Focus, Pressed}, theme::{self, BRASS, CARD, INK, PAPER}};
 use crate::{bridge::{camera::{CamRig, View}, input::{Act, Controls, key_for}}, core::*, face::GlyphIcons, net::NetStatus, palette::hex, settings::Settings, sim::*};
-use bevy::{input_focus::{FocusCause, InputFocus, tab_navigation::TabIndex}, picking::hover::Hovered, prelude::*, settings::SaveSettingsDeferred, text::{EditableText, LetterSpacing, TextCursorStyle}, ui_widgets::TextInput};
+use bevy::{input_focus::{FocusCause, InputFocus, tab_navigation::TabIndex}, picking::hover::Hovered, prelude::*, settings::SaveSettingsDeferred, text::{EditableText, LetterSpacing, TextCursorStyle}, ui_widgets::{ScrollArea, TextInput}};
 
 const CREAM: Color = Color::srgb(1.0, 0.86, 0.56);
 const COOL: Color = Color::srgb(0.72, 0.90, 0.90);
@@ -15,6 +15,7 @@ const BUBBLE_SECS: f32 = 8.0;
 #[derive(Component)] pub struct Fade(pub f32);
 #[derive(Component, Clone, Copy)] struct BaseAlpha { bg: f32, border: f32, text: f32, image: f32 }
 
+#[derive(Component)] struct HudShell;
 #[derive(Component)] struct Left;
 #[derive(Component)] struct Right;
 #[derive(Component)] struct ZoomDock;
@@ -40,9 +41,13 @@ const BUBBLE_SECS: f32 = 8.0;
 #[derive(Component)] struct Slash;
 #[derive(Component)] struct ChatRoot;
 #[derive(Component)] struct ChatHistory;
+#[derive(Component)] struct ScrollToLatest;
+#[derive(Component)] enum ChatPart { Heading, Messages, Replies, Composer }
+#[derive(Component)] struct ChatTitle;
+#[derive(Resource, Default)] struct QuickOpen(bool);
 #[derive(Component)] struct ChatInput;
 #[derive(Component)] struct ChatPlaceholder;
-#[derive(Component, Clone, Copy)] enum ChatBtn { Quick(u8), Send, Close }
+#[derive(Component, Clone, Copy)] enum ChatBtn { Replies, Quick(u8), Send, Close }
 
 #[derive(Resource, Default)] struct Seen { journal: [usize; 2], chat: usize }
 #[derive(Resource, Default)] struct HintState { used: [bool; 6], t: f32, fresh: bool }
@@ -54,12 +59,13 @@ const BUBBLE_SECS: f32 = 8.0;
 #[derive(Resource, Default)] struct AtStart(Overlay);
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<ChatLog>().init_resource::<Seen>().init_resource::<HintState>().init_resource::<Spin>().init_resource::<Fresh>().init_resource::<AtStart>()
+    app.init_resource::<QuickOpen>().init_resource::<ChatLog>().init_resource::<Seen>().init_resource::<HintState>().init_resource::<Spin>().init_resource::<Fresh>().init_resource::<AtStart>()
         .add_systems(OnEnter(AppState::Playing), setup)
+        .add_systems(PostUpdate, scroll_to_latest.after(bevy::ui::UiSystems::Layout))
         .add_systems(First, |ov: Res<Overlay>, mut a: ResMut<AtStart>| if a.0 != *ov { a.0 = ov.clone(); })
         .add_systems(PostUpdate, shortcuts.run_if(in_state(AppState::Playing)))
         .add_systems(Update, (reset, chat_close).in_set(Flow::React))
-        .add_systems(Update, ((buttons, left, right, inventory, effects, notice, hints, layout).chain(), (chat_ui, chat_input, chat_history).chain(), (tips, gears).chain()).chain().in_set(Flow::React).after(reset).run_if(in_state(AppState::Playing)))
+        .add_systems(Update, ((buttons, left, right, inventory, effects, notice, hints, layout, hide_hud).chain(), (chat_ui, chat_actions, chat_layout, chat_input, chat_history).chain(), (tips, gears).chain()).chain().in_set(Flow::React).after(reset).run_if(in_state(AppState::Playing)))
         .add_systems(Update, (lives, pops, fade).chain().in_set(Flow::React).after(tips).after(gears));
 }
 
@@ -156,8 +162,10 @@ fn badge(p: &mut ChildSpawnerCommands, era: Era) {
 fn setup(mut commands: Commands, s: Res<Session>, mut hint: ResMut<HintState>, icons: Res<GlyphIcons>, set: Res<Settings>) {
     let root = |z: i32| (DespawnOnExit(AppState::Playing), Pickable::IGNORE, GlobalZIndex(z));
     let gap = Val::Rem(0.7);
-    commands.spawn((Left, root(10), Node { position_type: PositionType::Absolute, left: gap, top: gap, flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart, row_gap: Val::Rem(0.45), ..default() }));
-    commands.spawn((Right, root(10), Node { position_type: PositionType::Absolute, right: gap, top: gap, column_gap: Val::Rem(0.35), ..default() })).with_children(|p| {
+    let safe = commands.spawn((HudShell, root(10), super::safe_area::SafePad { extra: 0.0 }, Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() })).id();
+    let shell = commands.spawn((ChildOf(safe), Pickable::IGNORE, Node { width: percent(100), height: percent(100), ..default() })).id();
+    commands.spawn((Left, ChildOf(shell), Pickable::IGNORE, Node { position_type: PositionType::Absolute, left: gap, top: gap, flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart, row_gap: Val::Rem(0.45), ..default() }));
+    commands.spawn((Right, ChildOf(shell), Pickable::IGNORE, Node { position_type: PositionType::Absolute, right: gap, top: gap, column_gap: Val::Rem(0.35), ..default() })).with_children(|p| {
         for b in [HudBtn::Reveal, HudBtn::Mute, HudBtn::Journal, HudBtn::Chat, HudBtn::Pause] {
             p.spawn((b, Tip::default(), hud_btn(0.0, 2.5))).with_children(|p| {
                 match b {
@@ -174,8 +182,8 @@ fn setup(mut commands: Commands, s: Res<Session>, mut hint: ResMut<HintState>, i
         }
     });
     // The thumb controls share a baseline with the inventory. Keep the room clear.
-    commands.spawn((SwapDock, root(10), Node { position_type: PositionType::Absolute, left: gap, bottom: gap, ..default() }));
-    commands.spawn((ZoomDock, root(10), Node {
+    commands.spawn((SwapDock, ChildOf(shell), Pickable::IGNORE, Node { position_type: PositionType::Absolute, left: gap, bottom: gap, ..default() }));
+    commands.spawn((ZoomDock, ChildOf(shell), Pickable::IGNORE, Node {
         position_type: PositionType::Absolute, right: gap, bottom: gap,
         align_items: AlignItems::Center, column_gap: px(4), ..default()
     })).with_children(|p| {
@@ -190,12 +198,12 @@ fn setup(mut commands: Commands, s: Res<Session>, mut hint: ResMut<HintState>, i
             }
         }
     });
-    commands.spawn((Lane, root(58), Node { position_type: PositionType::Absolute, left: px(0), right: px(0), top: gap, flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Rem(0.35), ..default() }))
+    commands.spawn((Lane, ChildOf(shell), Pickable::IGNORE, GlobalZIndex(58), Node { position_type: PositionType::Absolute, left: px(0), right: px(0), top: gap, flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Rem(0.35), ..default() }))
         .with_child((Notice, Pickable::IGNORE, Node::default()));
-    commands.spawn((Strip, root(10), Node { position_type: PositionType::Absolute, left: px(0), right: px(0), bottom: gap, justify_content: JustifyContent::Center, column_gap: Val::Rem(0.4), ..default() }));
-    commands.spawn((Hints, root(9), Node { position_type: PositionType::Absolute, right: gap, bottom: Val::Rem(4.4), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Rem(0.3), ..default() }));
-    commands.spawn((Bubbles, root(57), Node { position_type: PositionType::Absolute, left: gap, bottom: Val::Rem(4.4), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart, row_gap: Val::Rem(0.4), max_width: Val::Rem(17.0), ..default() }));
-    commands.spawn((TipBox, root(80), Visibility::Hidden, Node { position_type: PositionType::Absolute, max_width: Val::Rem(17.0), padding: UiRect::axes(Val::Rem(0.7), Val::Rem(0.45)), border: UiRect::all(px(1)), border_radius: BorderRadius::all(Val::Rem(0.5)), flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.15), ..default() }, BackgroundColor(CARD.with_alpha(0.98)), BorderColor::all(BRASS))).with_children(|p| {
+    commands.spawn((Strip, ChildOf(shell), Pickable::IGNORE, Node { position_type: PositionType::Absolute, left: px(0), right: px(0), bottom: gap, justify_content: JustifyContent::Center, column_gap: Val::Rem(0.4), ..default() }));
+    commands.spawn((Hints, ChildOf(shell), Pickable::IGNORE, Node { position_type: PositionType::Absolute, right: gap, bottom: Val::Rem(4.4), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, row_gap: Val::Rem(0.3), ..default() }));
+    commands.spawn((Bubbles, ChildOf(shell), Pickable::IGNORE, GlobalZIndex(57), Node { position_type: PositionType::Absolute, left: gap, bottom: Val::Rem(4.4), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart, row_gap: Val::Rem(0.4), max_width: Val::Rem(17.0), ..default() }));
+    commands.spawn((TipBox, ChildOf(shell), Pickable::IGNORE, GlobalZIndex(80), Visibility::Hidden, Node { position_type: PositionType::Absolute, max_width: Val::Rem(17.0), padding: UiRect::axes(Val::Rem(0.7), Val::Rem(0.45)), border: UiRect::all(px(1)), border_radius: BorderRadius::all(Val::Rem(0.5)), flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.15), ..default() }, BackgroundColor(CARD.with_alpha(0.98)), BorderColor::all(BRASS))).with_children(|p| {
         p.spawn((Pickable::IGNORE, theme::text("", 0.8, CREAM)));
         p.spawn((Pickable::IGNORE, theme::text("", 0.7, PAPER)));
     });
@@ -209,26 +217,30 @@ fn hud_btn(pad_x: f32, w: f32) -> impl Bundle {
     (Btn::default(), Node { min_width: Val::Rem(w), height: Val::Rem(2.5), padding: UiRect::horizontal(Val::Rem(pad_x)), column_gap: Val::Rem(0.4), align_items: AlignItems::Center, justify_content: JustifyContent::Center, border: UiRect::all(px(2)), border_radius: BorderRadius::all(Val::Rem(0.75)), ..default() }, BackgroundColor(CARD), BorderColor::all(BRASS))
 }
 
-/// Reserve the ends of the screen for the notch and the home gesture on phones.
-fn layout(compact: Res<theme::Compact>, scale: Res<UiScale>, rem: Res<RemSize>, rig: Res<CamRig>,
+/// Corner anchors sit inside the safe-area shell. Compact keeps the same corners.
+fn layout(view: Res<theme::Layout>, scale: Res<UiScale>, rem: Res<RemSize>, rig: Res<CamRig>,
     mut label: Query<&mut Text, With<ZoomLabel>>,
     mut roots: Query<(&mut Node, Has<Left>, Has<SwapDock>, Has<ZoomDock>, Has<Hints>, Has<Bubbles>, Has<Strip>),
         (Without<HudBtn>, Or<(With<Left>, With<Right>, With<SwapDock>, With<ZoomDock>, With<Hints>, With<Bubbles>, With<Strip>)>)>,
     mut buttons: Query<(&HudBtn, &Btn, &Hovered, &mut Node, &mut BackgroundColor, &mut BorderColor)>) {
     let zoom = (100.0 * CamRig::default().height / rig.height).round() as u32;
     for mut t in &mut label { t.set_if_neq(Text::new(format!("{zoom}%"))); }
-    let edge = if compact.0 { vw(6) } else { Val::Rem(0.7) };
-    let bottom = if compact.0 { px(20.0 / scale.0) } else { Val::Rem(0.7) };
+    let edge = px(if view.compact { 10. } else { 16. });
+    let bottom = edge;
     let size = (2.5 * rem.0).max(44.0 / scale.0);
     for (mut n, left, swap, dock, hints, bubbles, strip) in &mut roots {
         if !strip {
             if left || swap || bubbles { if n.left != edge { n.left = edge; } }
             else if n.right != edge { n.right = edge; }
         }
-        if swap || dock || strip {
+        if !swap && !dock && !hints && !bubbles && !strip && n.top != edge { n.top = edge; }
+        if strip {
+            let y = if view.narrow { px(size + 21.) } else { bottom };
+            if n.bottom != y { n.bottom = y; }
+        } else if swap || dock {
             if n.bottom != bottom { n.bottom = bottom; }
         } else if hints || bubbles {
-            let y = px(size + 28.0 / scale.0);
+            let y = px(size * if view.narrow { 2. } else { 1. } + 24.);
             if n.bottom != y { n.bottom = y; }
         }
     }
@@ -242,8 +254,14 @@ fn layout(compact: Res<theme::Compact>, scale: Res<UiScale>, rem: Res<RemSize>, 
     }
 }
 
+/// Hide the HUD while a modal covers the room.
+fn hide_hud(ov: Res<Overlay>, mut shell: Query<&mut Visibility, With<HudShell>>) {
+    let want = if ov.open() { Visibility::Hidden } else { Visibility::Inherited };
+    for mut v in &mut shell { v.set_if_neq(want); }
+}
+
 /// Badge, chapter gears, and either the era swap button (Solo) or the partner's status.
-fn left(compact: Res<theme::Compact>, dock: Query<Entity, With<SwapDock>>, mut commands: Commands, s: Res<Session>, set: Res<Settings>, icons: Res<GlyphIcons>, net: Res<NetStatus>, root: Query<Entity, With<Left>>, added: Query<(), Added<Left>>, mut last: Local<Option<(Era, usize, Mode, bool, KeyCode, NetStatus)>>) {
+fn left(compact: Res<theme::Layout>, dock: Query<Entity, With<SwapDock>>, mut commands: Commands, s: Res<Session>, set: Res<Settings>, icons: Res<GlyphIcons>, net: Res<NetStatus>, root: Query<Entity, With<Left>>, added: Query<(), Added<Left>>, mut last: Local<Option<(Era, usize, Mode, bool, KeyCode, NetStatus)>>) {
     let key = (s.era, s.game.progress(), s.mode, s.partner, key_for(Act::SwapEra, &set.bindings), net.clone());
     if !compact.is_changed() && added.is_empty() && last.as_ref() == Some(&key) { return; }
     let Ok(root) = root.single() else { return };
@@ -251,18 +269,23 @@ fn left(compact: Res<theme::Compact>, dock: Query<Entity, With<SwapDock>>, mut c
     let Ok(dock) = dock.single() else { return };
     commands.entity(dock).despawn_children().with_children(|p| {
         if s.mode != Mode::Solo { return; }
-        p.spawn((HudBtn::Swap, hud_btn(0.8, 2.5), Tip { title: format!("Visit {}", other.year()), body: format!("Be {} for a while.", other.title()) })).with_children(|p| {
+        p.spawn((HudBtn::Swap, hud_btn(if compact.compact { 0.45 } else { 0.8 }, 2.5), Tip { title: format!("Visit {}", other.year()), body: format!("Be {} for a while.", other.title()) })).with_children(|p| {
             p.spawn((Pickable::IGNORE, theme::icon(icons.get(Glyph::Hourglass), 1.45, era_color(other))));
-            p.spawn((Pickable::IGNORE, theme::text(format!("Swap  {}", other.year()), 0.95, era_color(other)), TextLayout::no_wrap()));
-            if !compact.0 { p.spawn(keycap(key_name(key.4))); }
+            p.spawn((Pickable::IGNORE, theme::text(if compact.narrow { other.year().into() } else { format!("Swap  {}", other.year()) }, 0.95, era_color(other)), TextLayout::no_wrap()));
+            if !compact.compact && !crate::platform::TOUCH { p.spawn(keycap(key_name(key.4))); }
         });
     });
     commands.entity(root).despawn_children().with_children(|p| {
-        badge(p, s.era);
+        if compact.compact {
+            p.spawn(plate(0.45)).with_children(|p| {
+                p.spawn((Pickable::IGNORE, theme::text(s.era.year(), 1.08, era_color(s.era))));
+                if !compact.narrow { p.spawn((Pickable::IGNORE, theme::text(s.era.title(), 0.82, PAPER))); }
+            });
+        } else { badge(p, s.era); }
         p.spawn((Pickable::IGNORE, Node { column_gap: Val::Rem(0.4), align_items: AlignItems::Center, ..default() })).with_children(|p| {
             let ch = s.game.chapter;
             p.spawn((plate(0.45), Hovered::default(), Tip { title: format!("Chapter {}", chapter_numeral(ch)), body: format!("{}. {} of 3 chapters finished.", chapter_name(ch), s.game.progress()) })).insert(Pickable { should_block_lower: false, is_hoverable: true })
-                .with_child((Pickable::IGNORE, Node { align_items: AlignItems::Center, ..default() })).with_children(|p| for i in 0..3 { gear(p, &icons, 1.9, i, s.game.progress()); });
+                .with_child((Pickable::IGNORE, Node { align_items: AlignItems::Center, ..default() })).with_children(|p| for i in 0..3 { gear(p, &icons, if compact.compact { 1.35 } else { 1.9 }, i, s.game.progress()); });
             if s.mode != Mode::Solo {
                 let (g, t) = if s.partner { (Glyph::Check, format!("{} is here", other.title())) } else { (Glyph::Hourglass, format!("{} is away", other.title())) };
                 p.spawn(plate(0.6)).with_children(|p| {
@@ -306,16 +329,16 @@ fn right(s: Res<Session>, set: Res<Settings>, ov: Res<Overlay>, log: Res<ChatLog
 }
 
 /// Item cards of the viewed era. New arrivals pop.
-fn inventory(compact: Res<theme::Compact>, mut commands: Commands, s: Res<Session>, icons: Res<GlyphIcons>, set: Res<Settings>, mut fresh: ResMut<Fresh>, root: Query<Entity, With<Strip>>, added: Query<(), Added<Strip>>, mut last: Local<Option<(Era, Chapter, Vec<Item>, bool)>>) {
+fn inventory(compact: Res<theme::Layout>, mut commands: Commands, s: Res<Session>, icons: Res<GlyphIcons>, set: Res<Settings>, mut fresh: ResMut<Fresh>, root: Query<Entity, With<Strip>>, added: Query<(), Added<Strip>>, mut last: Local<Option<(Era, Chapter, Vec<Item>, bool)>>) {
     let key = (s.era, s.game.chapter, s.game.inv[s.era.idx()].clone(), set.high_contrast);
     if !compact.is_changed() && added.is_empty() && last.as_ref() == Some(&key) { return; }
     let Ok(root) = root.single() else { return };
     let known = last.take().filter(|l| added.is_empty() && l.0 == key.0 && l.1 == key.1).map(|l| l.2);
     let ellipse = CornerRadius { x: Val::Rem(1.7), y: Val::Rem(1.15) };
     let radius = BorderRadius { top_left: ellipse, top_right: ellipse, bottom_left: ellipse, bottom_right: ellipse };
-    let node = Node { width: Val::Rem(3.7), height: Val::Rem(2.9), border: UiRect::all(px(2)), border_radius: radius, align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
+    let node = Node { width: Val::Rem(if compact.compact { 2.7 } else { 3.7 }), height: Val::Rem(if compact.compact { 2.5 } else { 2.9 }), border: UiRect::all(px(2)), border_radius: radius, align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() };
     commands.entity(root).despawn_children().with_children(|p| {
-        for i in 0..key.2.len().max(if compact.0 { 0 } else { 3 }) {
+        for i in 0..key.2.len().max(if compact.compact { 0 } else { 3 }) {
             let Some(&item) = key.2.get(i) else {
                 p.spawn((Pickable::IGNORE, node.clone(), BackgroundColor(CARD.with_alpha(0.42)), BorderColor::all(PAPER.with_alpha(0.35)))).with_child((Pickable::IGNORE, Node { width: Val::Rem(0.35), height: Val::Rem(0.35), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(PAPER.with_alpha(0.35))));
                 continue;
@@ -441,7 +464,7 @@ fn notice(mut commands: Commands, s: Res<Session>, net: Res<NetStatus>, icons: R
 }
 
 /// First-minute control reminders. Each disappears once used; all fade after a while.
-fn hints(compact: Res<theme::Compact>, mut commands: Commands, time: Res<Time>, s: Res<Session>, set: Res<Settings>, c: Res<Controls>, ov: Res<Overlay>, rig: Res<CamRig>, target: Query<&ComputedUiRenderTargetInfo, With<Hints>>, rem: Res<RemSize>, mut st: ResMut<HintState>, mut intents: MessageReader<Intent>, mut swaps: MessageReader<SwapEra>, root: Query<Entity, With<Hints>>, added: Query<(), Added<Hints>>, mut last: Local<(Vec<usize>, f32)>) {
+fn hints(compact: Res<theme::Layout>, mut commands: Commands, time: Res<Time>, s: Res<Session>, set: Res<Settings>, c: Res<Controls>, ov: Res<Overlay>, rig: Res<CamRig>, target: Query<&ComputedUiRenderTargetInfo, With<Hints>>, rem: Res<RemSize>, mut st: ResMut<HintState>, mut intents: MessageReader<Intent>, mut swaps: MessageReader<SwapEra>, root: Query<Entity, With<Hints>>, added: Query<(), Added<Hints>>, mut last: Local<(Vec<usize>, f32)>) {
     let Ok(root) = root.single() else { return };
     let mut used = st.used;
     for i in intents.read() {
@@ -461,7 +484,7 @@ fn hints(compact: Res<theme::Compact>, mut commands: Commands, time: Res<Time>, 
     if used != st.used { st.used = used; }
     if !ov.open() { st.t += time.delta_secs(); }
     let room = target.single().map(|t| t.logical_size().x / rem.0).unwrap_or(64.0);
-    let show: Vec<usize> = if !st.fresh || st.t > (if compact.0 { 35.0 } else { 90.0 }) { vec![] } else { (0..6).filter(|i| !st.used[*i] && (*i != 2 || s.mode == Mode::Solo)).take(if compact.0 { 1 } else if room < 45.0 { 2 } else { 4 }).collect() };
+    let show: Vec<usize> = if !st.fresh || st.t > (if compact.compact { 35.0 } else { 90.0 }) { vec![] } else { (0..6).filter(|i| !st.used[*i] && (*i != 2 || s.mode == Mode::Solo)).take(if compact.compact { 1 } else if room < 45.0 { 2 } else { 4 }).collect() };
     if added.is_empty() && last.0 == show { return; }
     let k = |a| key_name(key_for(a, &set.bindings));
     commands.entity(root).despawn_children().with_children(|p| for i in &show {
@@ -483,25 +506,24 @@ fn hints(compact: Res<theme::Compact>, mut commands: Commands, time: Res<Time>, 
 // ---- input ----
 
 fn typing(focus: &InputFocus, fields: &Query<(), With<EditableText>>) -> bool { focus.get().is_some_and(|e| fields.contains(e)) }
-fn shortcuts(c: Res<Controls>, at: Res<AtStart>, focus: Res<InputFocus>, fields: Query<(), With<EditableText>>, mut ov: ResMut<Overlay>, mut back_to: Local<Option<Overlay>>) {
+fn shortcuts(mut quick: ResMut<QuickOpen>, c: Res<Controls>, at: Res<AtStart>, focus: Res<InputFocus>, fields: Query<(), With<EditableText>>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>) {
     // Someone else (panel, menu) already dealt with this key press.
     if c.just.is_empty() || *ov != at.0 { return; }
-    let toggle = |ov: &mut Overlay, to: Overlay| *ov = if *ov == to { Overlay::None } else { to };
     if c.just(Act::Back) {
-        match *ov { Overlay::Journal => *ov = back_to.take().unwrap_or_default(), Overlay::Chat => *ov = Overlay::None, Overlay::None => *ov = Overlay::Pause, _ => {} }
+        if *ov == Overlay::Chat && quick.0 { quick.0 = false; return; }
+        match *ov { Overlay::Journal | Overlay::Chat => stack.pop(&mut ov), Overlay::None => stack.push(&mut ov, Overlay::Pause), _ => {} }
     } else if typing(&focus, &fields) {
     } else if c.just(Act::Journal) {
         match &*ov {
-            Overlay::Journal => *ov = back_to.take().unwrap_or_default(),
-            // Looking something up while a close-up is open returns to that close-up.
-            Overlay::None | Overlay::Panel(_) | Overlay::Chat => { *back_to = Some(ov.clone()).filter(|o| matches!(o, Overlay::Panel(_))); *ov = Overlay::Journal; }
+            Overlay::Journal => stack.pop(&mut ov),
+            Overlay::None | Overlay::Panel(_) | Overlay::Chat | Overlay::Pause => stack.push(&mut ov, Overlay::Journal),
             _ => {}
         }
-    } else if c.just(Act::Chat) && matches!(*ov, Overlay::None | Overlay::Chat | Overlay::Journal) { toggle(&mut ov, Overlay::Chat); }
-    else if c.just(Act::Pause) && matches!(*ov, Overlay::None | Overlay::Pause) { toggle(&mut ov, Overlay::Pause); }
+    } else if c.just(Act::Chat) && matches!(*ov, Overlay::None | Overlay::Chat | Overlay::Journal | Overlay::Pause) { stack.toggle(&mut ov, Overlay::Chat); }
+    else if c.just(Act::Pause) && matches!(*ov, Overlay::None | Overlay::Pause) { stack.toggle(&mut ov, Overlay::Pause); }
 }
 
-fn buttons(mut view: MessageWriter<View>, slots: Query<&Slot>, mut fresh: ResMut<Fresh>, mut commands: Commands, mut ev: MessageReader<Pressed>, q: Query<&HudBtn>, chat: Query<&ChatBtn>, mut ov: ResMut<Overlay>, mut set: ResMut<Settings>, s: Res<Session>, mut swap: MessageWriter<SwapEra>, mut intent: MessageWriter<Intent>, mut field: Query<&mut EditableText, With<ChatInput>>) {
+fn buttons(mut view: MessageWriter<View>, slots: Query<&Slot>, mut fresh: ResMut<Fresh>, mut commands: Commands, mut ev: MessageReader<Pressed>, q: Query<&HudBtn>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, mut set: ResMut<Settings>, mut swap: MessageWriter<SwapEra>) {
     for Pressed(e) in ev.read() {
         if let Ok(slot) = slots.get(*e) { fresh.0 = Some((slot.0, 4.0)); }
         if let Ok(b) = q.get(*e) {
@@ -515,13 +537,30 @@ fn buttons(mut view: MessageWriter<View>, slots: Query<&Slot>, mut fresh: ResMut
                 HudBtn::Reset => { view.write(View::Reset); continue; }
                 HudBtn::Journal => Overlay::Journal, HudBtn::Chat => Overlay::Chat, HudBtn::Pause => Overlay::Pause,
             };
-            *ov = if *ov == to { Overlay::None } else { to };
+            stack.toggle(&mut ov, to);
         }
-        if let Ok(b) = chat.get(*e) { match b {
-            ChatBtn::Quick(i) => { intent.write(Intent { era: s.era, action: Action::Quick(*i) }); *ov = Overlay::None; }
-            ChatBtn::Send => for mut f in &mut field { send(&mut f, s.era, &mut intent); },
-            ChatBtn::Close => *ov = Overlay::None,
-        } }
+    }
+}
+
+fn chat_actions(mut pressed: MessageReader<Pressed>, buttons: Query<&ChatBtn>, mut quick: ResMut<QuickOpen>,
+    mut input: ResMut<InputFocus>, mut field: Query<(Entity, &mut EditableText), With<ChatInput>>,
+    mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, session: Res<Session>, mut intent: MessageWriter<Intent>) {
+    for Pressed(e) in pressed.read() {
+        if *ov != Overlay::Chat { return; }
+        let Ok(action) = buttons.get(*e) else { continue };
+        match action {
+            ChatBtn::Replies => { quick.0 = !quick.0; input.clear(); }
+            ChatBtn::Quick(i) if quick.0 => {
+                intent.write(Intent { era: session.era, action: Action::Quick(*i) });
+                quick.0 = false;
+            }
+            ChatBtn::Send if !quick.0 => if let Ok((e, mut f)) = field.single_mut() {
+                if !f.is_composing() { send(&mut f, session.era, &mut intent); }
+                if crate::platform::TOUCH { input.clear(); } else { input.set(e, FocusCause::Navigated); }
+            },
+            ChatBtn::Close => { input.clear(); stack.pop(&mut ov); }
+            _ => {}
+        }
     }
 }
 fn send(f: &mut EditableText, era: Era, out: &mut MessageWriter<Intent>) {
@@ -531,48 +570,159 @@ fn send(f: &mut EditableText, era: Era, out: &mut MessageWriter<Intent>) {
 
 // ---- chat overlay ----
 
-fn chat_close(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>>, q: Query<Entity, With<ChatRoot>>) {
-    if *ov != Overlay::Chat || *state.get() != AppState::Playing { for e in &q { commands.entity(e).try_despawn(); } }
+fn chat_close(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>>,
+    q: Query<Entity, With<ChatRoot>>, mut quick: ResMut<QuickOpen>, mut focus: ResMut<InputFocus>,
+    fields: Query<(), With<ChatInput>>) {
+    if *ov == Overlay::Chat && *state.get() == AppState::Playing { return; }
+    if quick.0 { quick.0 = false; }
+    if focus.get().is_some_and(|e| fields.contains(e)) { focus.clear(); }
+    for e in &q { commands.entity(e).try_despawn(); }
 }
-fn chat_ui(mut commands: Commands, ov: Res<Overlay>, s: Res<Session>, icons: Res<GlyphIcons>, old: Query<(), With<ChatRoot>>, mut focus: ResMut<InputFocus>, mut nav: ResMut<Focus>, bubbles: Query<Entity, With<Bubble>>) {
+
+fn chat_ui(mut commands: Commands, ov: Res<Overlay>, s: Res<Session>, icons: Res<GlyphIcons>,
+    old: Query<(), With<ChatRoot>>, mut focus: ResMut<InputFocus>, mut nav: ResMut<Focus>, bubbles: Query<Entity, With<Bubble>>) {
     if *ov != Overlay::Chat || !old.is_empty() { return; }
     for b in &bubbles { commands.entity(b).try_despawn(); }
-    let mut field = None;
-    commands.spawn((ChatRoot, theme::overlay_root())).with_children(|p| { p.spawn(theme::card(35.0)).with_children(|p| {
-        p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, flex_shrink: 0.0, ..default() }).with_children(|p| {
-            p.spawn(theme::text(if s.mode == Mode::Solo { "A word with yourself" } else { "A word across the decades" }, 1.3, CREAM));
-            p.spawn((ChatBtn::Close, theme::icon_button(icons.get(Glyph::Cross), "Close")));
+    commands.spawn((ChatRoot, theme::overlay_root())).with_children(|p| {
+        let mut card = p.spawn(theme::card(37.));
+        card.entry::<Node>().and_modify(|mut n| {
+            n.height = rem(26);
+            n.padding = UiRect::all(px(12));
+            n.row_gap = px(9);
         });
-        p.spawn((ChatHistory, Node { flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.35), min_height: Val::Rem(3.0), flex_shrink: 0.0, ..default() }));
-        p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: percent(2), row_gap: Val::Rem(0.4), flex_shrink: 0.0, ..default() }).with_children(|p| for (i, (g, t)) in QUICK_CHAT.iter().enumerate() {
-            p.spawn((ChatBtn::Quick(i as u8), Btn::default(), Node { width: percent(49), padding: UiRect::axes(Val::Rem(0.7), Val::Rem(0.35)), column_gap: Val::Rem(0.6), align_items: AlignItems::Center, border: UiRect::all(px(2)), border_radius: BorderRadius::all(Val::Rem(0.6)), ..default() }, BorderColor::all(BRASS), BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08))))
-                .with_children(|p| { p.spawn((Pickable::IGNORE, theme::icon(icons.get(*g), 1.5, CREAM))); p.spawn((Pickable::IGNORE, theme::text(*t, 0.85, PAPER))); });
-        });
-        p.spawn(Node { column_gap: Val::Rem(0.5), align_items: AlignItems::Stretch, flex_shrink: 0.0, ..default() }).with_children(|p| {
-            p.spawn((Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), padding: UiRect::axes(Val::Rem(0.7), Val::Rem(0.45)), border: UiRect::all(px(2)), border_radius: BorderRadius::all(Val::Rem(0.6)), align_items: AlignItems::Center, overflow: Overflow::clip(), ..default() }, BackgroundColor(PAPER), BorderColor::all(BRASS))).with_children(|p| {
-                field = Some(p.spawn((ChatInput, TextInput, EditableText { max_characters: Some(120), allow_newlines: false, ..default() }, TextLayout::no_wrap(), TextFont { font_size: FontSize::Rem(0.95), ..default() }, TextColor(INK), TextCursorStyle { color: INK, ..default() }, TabIndex(0), Node { width: percent(100), ..default() })).id());
-                p.spawn((ChatPlaceholder, Pickable::IGNORE, theme::text("Say something period-appropriate", 0.85, INK.with_alpha(0.62)), TextLayout::no_wrap(), Node { position_type: PositionType::Absolute, left: Val::Rem(0.8), ..default() }));
+        card.with_children(|p| {
+            p.spawn((ChatPart::Heading, Node { align_items: AlignItems::Center, column_gap: px(10),
+                flex_shrink: 0., padding: UiRect::left(px(6)), ..default() })).with_children(|p| {
+                p.spawn(theme::icon(icons.get(Glyph::Phone), 1.5, BRASS));
+                p.spawn((ChatTitle, theme::text(format!("{}  /  {}", s.era.other().title(), s.era.other().year()), 1.07, PAPER),
+                    Node { flex_grow: 1., min_width: px(0), ..default() }));
+                p.spawn((ChatBtn::Replies, theme::tool(icons.1.replies.clone(), "Quick replies")));
+                p.spawn((ChatBtn::Close, theme::tool(icons.get(Glyph::Cross), "Close chat")));
             });
-            p.spawn((ChatBtn::Send, theme::button("Send")));
+            p.spawn((ChatHistory, ChatPart::Messages, theme::Thumbed::default(), ScrollArea,
+                Node { padding: UiRect::all(px(11)), row_gap: px(7), border_radius: BorderRadius::all(px(11)),
+                    ..theme::card_body() }, BackgroundColor(Color::BLACK.with_alpha(0.28))));
+            p.spawn((ChatPart::Replies, ScrollArea, theme::Thumbed::default(),
+                Node { padding: UiRect::axes(px(5), px(4)), ..theme::card_body() })).with_children(|p| {
+                p.spawn(theme::grid(2, 7.)).with_children(|p| {
+                    for (i, (g, t)) in QUICK_CHAT.iter().enumerate() {
+                        p.spawn((ChatBtn::Quick(i as u8), Btn::default(), theme::BtnSkin::default(),
+                            BorderColor::DEFAULT, Node { padding: UiRect::axes(px(9), px(4)),
+                                justify_content: JustifyContent::FlexStart, ..theme::btn_node() }))
+                            .with_children(|p| {
+                                p.spawn((Pickable::IGNORE, theme::icon(icons.get(*g), 1.25, CREAM)));
+                                p.spawn((Pickable::IGNORE, theme::text(*t, 0.87, PAPER)));
+                            });
+                    }
+                });
+            });
+            p.spawn((ChatPart::Composer, Node { column_gap: px(10), flex_shrink: 0., ..default() })).with_children(|p| {
+                p.spawn((Node { flex_grow: 1., flex_basis: px(0), min_width: px(0), border: UiRect::all(px(2)),
+                    border_radius: BorderRadius::all(px(12)), align_items: AlignItems::Center, overflow: Overflow::clip(), ..default() },
+                    BackgroundColor(PAPER), BorderColor::all(BRASS))).with_children(|p| {
+                    let e = p.spawn((ChatInput, Name::new("Message"), TextInput, EditableText {
+                        max_characters: Some(120), allow_newlines: false, ..default() },
+                        TextLayout::no_wrap(), TextFont { font_size: FontSize::Rem(0.95), ..default() }, TextColor(INK),
+                        TextCursorStyle { color: INK, ..default() }, TabIndex(0), Node { width: percent(100),
+                            padding: UiRect::axes(px(13), px(10)), ..default() })).id();
+                    nav.0 = Some(e);
+                    if !crate::platform::TOUCH { focus.set(e, FocusCause::Navigated); }
+                    p.spawn((ChatPlaceholder, Pickable::IGNORE, theme::text("Write a message", 0.87, INK.with_alpha(0.72)),
+                        TextLayout::no_wrap(), Node { position_type: PositionType::Absolute, left: px(14), ..default() }));
+                });
+                p.spawn((ChatBtn::Send, theme::button("Send"))).entry::<Btn>().and_modify(|mut b| b.on = true);
+            });
         });
-    }); });
-    if let Some(f) = field { focus.set(f, FocusCause::Navigated); nav.0 = None; }
+    });
 }
-fn chat_input(keys: Res<ButtonInput<KeyCode>>, focus: Res<InputFocus>, s: Res<Session>, mut f: Query<(Entity, &mut EditableText), With<ChatInput>>, mut hint: Query<&mut Visibility, With<ChatPlaceholder>>, mut out: MessageWriter<Intent>) {
+
+// Switch panes in place so opening the chooser preserves the cursor and draft.
+fn chat_layout(quick: Res<QuickOpen>, area: Res<super::safe_area::SafeArea>, session: Res<Session>,
+    mut parts: Query<(&mut Node, Ref<ChatPart>)>, mut buttons: Query<(Entity, &ChatBtn, &mut Btn)>,
+    mut title: Query<&mut Text, With<ChatTitle>>, mut nav: ResMut<Focus>, field: Query<Entity, With<ChatInput>>) {
+    let mut changed = quick.is_changed();
+    for (mut n, part) in &mut parts {
+        changed |= part.is_added();
+        if !changed && !area.is_changed() { continue; }
+        let shown = match *part {
+            ChatPart::Heading => !area.keyboard_open(),
+            ChatPart::Messages | ChatPart::Composer => !quick.0,
+            ChatPart::Replies => quick.0,
+        };
+        n.display = if shown { Display::Flex } else { Display::None };
+    }
+    if !changed { return; }
+    for mut t in &mut title {
+        t.0 = if quick.0 { "Quick replies".into() }
+            else { format!("{}  /  {}", session.era.other().title(), session.era.other().year()) };
+    }
+    for (e, action, mut b) in &mut buttons {
+        if matches!(action, ChatBtn::Replies) { b.on = quick.0; }
+        if quick.0 && matches!(action, ChatBtn::Quick(0)) { nav.0 = Some(e); }
+    }
+    if !quick.0 && let Ok(e) = field.single() { nav.0 = Some(e); }
+}
+
+fn chat_input(keys: Res<ButtonInput<KeyCode>>, mut events: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    mut focus: ResMut<InputFocus>, s: Res<Session>, mut f: Query<(Entity, &mut EditableText), With<ChatInput>>,
+    mut hint: Query<&mut Visibility, With<ChatPlaceholder>>, mut buttons: Query<(&ChatBtn, &mut Btn)>, mut out: MessageWriter<Intent>) {
+    let submit = super::return_pressed(&keys, &mut events);
     let Ok((e, mut f)) = f.single_mut() else { return };
-    for mut v in &mut hint { v.set_if_neq(if f.value().to_string().is_empty() { Visibility::Inherited } else { Visibility::Hidden }); }
-    if focus.get() == Some(e) && !f.is_composing() && (keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter)) { send(&mut f, s.era, &mut out); }
+    let value = f.value().to_string();
+    for mut v in &mut hint { v.set_if_neq(if value.is_empty() { Visibility::Inherited } else { Visibility::Hidden }); }
+    for (action, mut b) in &mut buttons {
+        let disabled = value.trim().is_empty();
+        if matches!(action, ChatBtn::Send) && b.disabled != disabled { b.disabled = disabled; }
+    }
+    if focus.get() == Some(e) && !f.is_composing() && submit {
+        send(&mut f, s.era, &mut out);
+        if crate::platform::TOUCH { focus.clear(); }
+    }
 }
-fn chat_history(mut commands: Commands, log: Res<ChatLog>, s: Res<Session>, icons: Res<GlyphIcons>, q: Query<Entity, With<ChatHistory>>, new: Query<(), Added<ChatHistory>>) {
-    if new.is_empty() && !log.is_changed() { return; }
+
+fn chat_history(mut commands: Commands, log: Res<ChatLog>, s: Res<Session>,
+    q: Query<Entity, With<ChatHistory>>, new: Query<(), Added<ChatHistory>>,
+    quick: Res<QuickOpen>, area: Res<super::safe_area::SafeArea>) {
+    if quick.0 || (new.is_empty() && !log.is_changed() && !quick.is_changed() && !area.is_changed()) { return; }
     for e in &q {
-        commands.entity(e).despawn_children().with_children(|p| {
-            if log.lines.is_empty() { p.spawn(theme::text("Nothing yet. The decades are being shy.", 0.8, PAPER.with_alpha(0.8))); }
-            for (from, t) in log.lines.iter().skip(log.lines.len().saturating_sub(4)) {
+        commands.entity(e).insert(ScrollToLatest).despawn_children().with_children(|p| {
+            if log.lines.is_empty() {
+                p.spawn((theme::text("Send a message across the decades.", 0.84, theme::SOFT),
+                    Node { align_self: AlignSelf::Center, margin: UiRect::vertical(Val::Auto), ..default() }));
+            }
+            for (from, message) in &log.lines {
                 let me = *from == s.era;
-                p.spawn(Node { justify_content: if me { JustifyContent::FlexEnd } else { JustifyContent::FlexStart }, ..default() }).with_children(|p| speech(p, &icons, *from, t, me));
+                let mut corners = BorderRadius::all(px(15));
+                if me { corners.bottom_right = CornerRadius::circular(px(3)); }
+                else { corners.bottom_left = CornerRadius::circular(px(3)); }
+                let ink = if me { Color::WHITE } else { INK };
+                let label = if me { "You" } else { from.title().trim_start_matches("The ") };
+                let accent = if me { hex(0x9EF3D6) } else { hex(0x764410) };
+                p.spawn(Node {
+                    width: percent(100), flex_shrink: 0.,
+                    justify_content: if me { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
+                    ..default()
+                }).with_children(|p| {
+                    p.spawn((Node { max_width: percent(83), min_width: px(0), padding: UiRect::axes(px(14), px(8)),
+                        border_radius: corners, ..default() },
+                        BackgroundColor(if me { hex(0x12534F) } else { hex(0xF7E8C6) })))
+                        .with_child((theme::text(format!("{label}  "), 0.75, accent),
+                            TextLayout::linebreak(LineBreak::WordOrCharacter),
+                            children![(TextSpan::new(theme::clean(message)), TextFont { font_size: FontSize::Rem(0.9), ..default() }, TextColor(ink))]));
+                });
             }
         });
+    }
+}
+
+// Wait for actual text wrapping. A sentinel offset would keep the wheel
+// pinned to the bottom when the player tries to read earlier messages.
+fn scroll_to_latest(mut commands: Commands,
+    mut q: Query<(Entity, &ComputedNode, &mut ScrollPosition), With<ScrollToLatest>>) {
+    for (e, n, mut scroll) in &mut q {
+        if n.size.y == 0. { continue; }
+        scroll.0.y = ((n.content_size.y - n.size.y) * n.inverse_scale_factor).max(0.);
+        commands.entity(e).remove::<ScrollToLatest>();
     }
 }
 

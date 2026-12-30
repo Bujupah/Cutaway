@@ -1,5 +1,5 @@
 //! Subtitle and SFX caption bar. (Owner: hud agent.)
-use super::theme;
+use super::{safe_area::SafeArea, theme};
 use crate::{bridge::input::{Act, Controls, key_for}, core::*, settings::Settings, sim::Effect};
 use bevy::prelude::*;
 use std::collections::VecDeque;
@@ -84,18 +84,30 @@ fn advance(touches: Res<Touches>, time: Res<Time>, set: Res<Settings>, c: Res<Co
     if if set.hold_subtitles { poke && q.shown > 0.25 } else { q.shown >= secs } { q.pages.pop_front(); q.shown = 0.0; }
 }
 
-fn draw(q: Res<Speech>, set: Res<Settings>, state: Res<State<AppState>>, ov: Res<Overlay>, mut last: Local<Option<(Option<Page>, String, bool, bool, bool, usize)>>,
+fn draw(q: Res<Speech>, set: Res<Settings>, state: Res<State<AppState>>, ov: Res<Overlay>, area: Res<SafeArea>, scale: Res<UiScale>, rem: Res<RemSize>, score: Query<(&ComputedNode, &UiGlobalTransform), With<crate::victory::ScorePanel>>,
+    mut last: Local<Option<(Option<Page>, String, bool, bool, bool, usize, i32, i32)>>,
     mut nodes: Query<(&mut Node, Has<Bar>, Has<Panel>, Has<Sfx>, Has<More>), Or<(With<Bar>, With<Panel>, With<Sfx>, With<More>)>>,
     mut text: Query<(&mut Text, Has<Tag>, Has<More>), Or<(With<Tag>, With<SfxText>, With<More>)>>, mut body: Query<&mut TextSpan, With<Body>>,
     mut paint: Query<(&mut BackgroundColor, &mut BorderColor), Or<(With<Panel>, With<Sfx>)>>) {
     let page = if set.subtitles { q.pages.front().cloned() } else { None };
-    let caps = if set.captions { q.captions.iter().map(|c| format!("[{}]", c.0)).collect::<Vec<_>>().join("  ") } else { String::new() };
-    // Clear of the inventory strip while playing, low otherwise.
+    let caps = if set.captions && score.is_empty() { q.captions.iter().map(|c| format!("[{}]", c.0)).collect::<Vec<_>>().join("  ") } else { String::new() };
+    // Clear of the inventory strip while playing, low otherwise. Stay inside the safe area.
     let raised = *state.get() == AppState::Playing && !ov.open();
-    let key = (page, caps, raised, set.high_contrast, set.hold_subtitles, q.pages.len().min(2));
-    if last.as_ref() == Some(&key) { return; }
+    let lift = area.bottom / scale.0.max(0.01) + if raised { 5.0 * rem.0 } else { rem.0 };
+    // The final lines can outlast the film. Keep them in the open space beside the results.
+    let space = score.single().ok().filter(|(n, _)| n.size.x > 0.).map(|(n, t)| {
+        (t.translation.x - n.size.x * 0.5) * n.inverse_scale_factor - area.left / scale.0 - 18.
+    }).filter(|w| *w > 140.);
+    let key = (page, caps, raised, set.high_contrast, set.hold_subtitles, q.pages.len().min(2),
+        lift.round() as i32, space.unwrap_or_default().round() as i32);
+    if !area.is_changed() && !scale.is_changed() && last.as_ref() == Some(&key) { return; }
     for (mut n, bar, panel, sfx, _) in &mut nodes {
-        if bar { n.bottom = Val::Rem(if raised { 5.0 } else { 1.0 }); }
+        if bar {
+            n.bottom = px(lift);
+            n.max_width = space.map_or(Val::Auto, px);
+            n.left = px(area.left / scale.0.max(0.01) + 10.0);
+            n.right = px(area.right / scale.0.max(0.01) + 10.0);
+        }
         else { n.display = if if panel { key.0.is_some() } else if sfx { !key.1.is_empty() } else { set.hold_subtitles } { Display::Flex } else { Display::None }; }
     }
     // 0.9 keeps cream on black above 6:1 and the brass tag above 4.5:1 even over pure white.

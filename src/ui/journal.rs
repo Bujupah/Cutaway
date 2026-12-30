@@ -1,6 +1,6 @@
 //! Clue journal overlay: clues, leads with a three-step hint, and pockets. (Owner: hud agent.)
-use super::{focus::{Btn, Focus, Pressed}, hud::{chapter_name, chapter_numeral, key_name, keycap}, theme::{self, INK, PAPER}};
-use crate::{bridge::input::{Act, Controls, key_for}, core::*, face::GlyphIcons, palette::hex, settings::Settings, sim::*};
+use super::{focus::{Btn, Focus, Pressed}, hud::{chapter_name, chapter_numeral}, theme::{self, INK, PAPER}};
+use crate::{bridge::input::{Act, Controls}, core::*, face::GlyphIcons, palette::hex, sim::*};
 use bevy::{prelude::*, text::LetterSpacing};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)] enum Tab { #[default] Clues, Leads, Pockets }
@@ -15,7 +15,9 @@ const TABS: [(Tab, Glyph, &str); 3] = [(Tab::Clues, Glyph::Book, "Clues"), (Tab:
 #[derive(PartialEq, Clone)] struct Key { tab: Tab, level: u8, era: Era, chapter: Chapter, journal: Vec<JournalEntry>, inv: Vec<Item>, lead: String, other: Option<String> }
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Book>().add_systems(Update, ((press, open, page).chain(), scroll).chain().in_set(Flow::React)).add_observer(wheel);
+    app.init_resource::<Book>()
+        .add_systems(Update, scroll.before(super::focus::Navigate))
+        .add_systems(Update, (press, open, page).chain().in_set(Flow::React));
 }
 
 /// The book itself: cream ledger in 1924, pale office pad in 1994.
@@ -27,34 +29,40 @@ fn look(era: Era) -> Look {
     }
 }
 
-fn press(mut ev: MessageReader<Pressed>, q: Query<&Do>, mut st: ResMut<Book>, mut ov: ResMut<Overlay>) {
+fn press(mut ev: MessageReader<Pressed>, q: Query<&Do>, mut st: ResMut<Book>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>) {
     for Pressed(e) in ev.read() {
-        match q.get(*e) { Ok(Do::Tab(t)) => st.tab = *t, Ok(Do::Hint) => st.level = (st.level + 1).min(3), Ok(Do::Close) => *ov = Overlay::None, _ => {} }
+        match q.get(*e) { Ok(Do::Tab(t)) => st.tab = *t, Ok(Do::Hint) => st.level = (st.level + 1).min(3), Ok(Do::Close) => stack.pop(&mut ov), _ => {} }
     }
 }
 
-fn open(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>>, icons: Res<GlyphIcons>, set: Res<Settings>, s: Res<Session>, q: Query<Entity, With<Root>>, mut focus: ResMut<Focus>) {
+fn open(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>>, icons: Res<GlyphIcons>, layout: Res<theme::Layout>, book: Res<Book>, s: Res<Session>, q: Query<Entity, With<Root>>, mut focus: ResMut<Focus>) {
     let want = *ov == Overlay::Journal && *state.get() == AppState::Playing;
     if !want { for e in &q { commands.entity(e).try_despawn(); } return; }
-    if !q.is_empty() { return; }
+    if !q.is_empty() && !layout.is_changed() { return; }
+    for e in &q { commands.entity(e).despawn(); }
     let mut first = None;
-    commands.spawn((Root, theme::overlay_root())).with_children(|p| { p.spawn(theme::card(46.0)).insert(BorderColor::all(look(s.era).line)).with_children(|p| {
-        p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, column_gap: Val::Rem(1.0), row_gap: Val::Rem(0.4), flex_wrap: FlexWrap::Wrap, flex_shrink: 0.0, ..default() }).with_children(|p| {
-            p.spawn((Title, theme::text("", 1.3, PAPER)));
-            p.spawn(Node { column_gap: Val::Rem(0.4), row_gap: Val::Rem(0.4), flex_wrap: FlexWrap::Wrap, ..default() }).with_children(|p| {
-                for (t, g, l) in TABS { let e = p.spawn((Do::Tab(t), theme::icon_button(icons.get(g), l))).id(); first.get_or_insert(e); }
-                let mut close = p.spawn((Do::Close, theme::icon_button(icons.get(Glyph::Cross), "Close")));
-                if !crate::platform::TOUCH { close.with_child(keycap(key_name(key_for(Act::Back, &set.bindings)))); }
+    commands.spawn((Root, theme::overlay_root())).with_children(|p| { let mut card = p.spawn(theme::card(46.0)); card.insert(BorderColor::all(look(s.era).line)); card.entry::<Node>().and_modify(|mut n| n.height = percent(100)); card.with_children(|p| {
+        p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center,
+            column_gap: px(9), row_gap: px(6), flex_wrap: FlexWrap::Wrap, flex_shrink: 0., ..default() }).with_children(|p| {
+            if !layout.narrow { p.spawn((Title, theme::text("", 1.12, PAPER))); }
+            p.spawn(Node { column_gap: px(7), flex_wrap: FlexWrap::Wrap, row_gap: px(6), ..default() }).with_children(|p| {
+                for (t, g, l) in TABS {
+                    let mut b = if layout.compact { p.spawn((Do::Tab(t), theme::button(l))) }
+                        else { p.spawn((Do::Tab(t), theme::icon_button(icons.get(g), l))) };
+                    b.entry::<Node>().and_modify(|mut n| n.padding = UiRect::axes(px(10), px(5)));
+                    if book.tab == t { first = Some(b.id()); }
+                }
+                p.spawn((Do::Close, theme::icon_button(icons.get(Glyph::Cross), ""), theme::Tip("Close".into())))
+                    .entry::<Node>().and_modify(|mut n| { n.min_width = px(50); n.padding = UiRect::all(px(5)); });
             });
         });
-        // A definite height keeps the book still while its pages change.
-        p.spawn((Page, Node { flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.6), padding: UiRect::all(Val::Rem(0.9)), height: Val::Rem(23.0), min_height: Val::Rem(6.0), flex_shrink: 1.0, border_radius: BorderRadius::all(Val::Rem(0.6)), overflow: Overflow::scroll_y(), ..default() }, ScrollPosition::default(), BackgroundColor(PAPER)));
-        p.spawn((Do::Hint, theme::button(""))).insert(HintLabel);
+        p.spawn((Page, theme::Thumbed(look(s.era).line), Node { padding: UiRect::all(px(12)), border_radius: BorderRadius::all(Val::Rem(0.6)), ..theme::card_body() }, ScrollPosition::default(), BackgroundColor(PAPER)));
+        p.spawn((Do::Hint, theme::button(""))).insert(HintLabel).entry::<Node>().and_modify(|mut n| n.flex_shrink = 0.0);
     }); });
     focus.0 = first;
 }
 
-fn page(mut commands: Commands, s: Res<Session>, icons: Res<GlyphIcons>, mut st: ResMut<Book>, mut pages: Query<(Entity, &mut BackgroundColor, &mut ScrollPosition), With<Page>>, added: Query<(), Added<Page>>, mut title: Query<&mut Text, With<Title>>,
+fn page(layout: Res<theme::Layout>, mut commands: Commands, s: Res<Session>, icons: Res<GlyphIcons>, mut st: ResMut<Book>, mut pages: Query<(Entity, &mut BackgroundColor, &mut ScrollPosition), With<Page>>, added: Query<(), Added<Page>>, mut title: Query<&mut Text, With<Title>>,
     mut btns: Query<(&Do, &mut Btn)>, mut hint: Query<(&mut Node, &Children), With<HintLabel>>, mut labels: Query<&mut Text, Without<Title>>, mut last: Local<Option<Key>>) {
     let Ok((page, mut bg, mut sp)) = pages.single_mut() else { return };
     let g = &s.game;
@@ -67,7 +75,7 @@ fn page(mut commands: Commands, s: Res<Session>, icons: Res<GlyphIcons>, mut st:
     if last.as_ref().is_none_or(|l| l.tab != key.tab || l.era != key.era) || !added.is_empty() { sp.0 = Vec2::ZERO; }
     let l = look(s.era);
     bg.0 = l.page;
-    for mut t in &mut title { t.0 = format!("{}'s journal", s.era.title().trim_start_matches("The ")); }
+    for mut t in &mut title { t.0 = if layout.compact { "Journal".into() } else { format!("{}'s journal", s.era.title().trim_start_matches("The ")) }; }
     for (d, mut b) in &mut btns { match d {
         Do::Tab(t) => if b.on != (*t == key.tab) { b.on = *t == key.tab; },
         Do::Hint => { let off = key.level >= 3; if b.disabled != off { b.disabled = off; } }
@@ -87,7 +95,7 @@ fn page(mut commands: Commands, s: Res<Session>, icons: Res<GlyphIcons>, mut st:
                 let list: Vec<_> = key.journal.iter().filter(|e| e.chapter == c).collect();
                 if list.is_empty() { continue; }
                 heading(p, &format!("{}. {}", chapter_numeral(c), chapter_name(c)), if c == key.chapter { "now" } else { "done" }, &l);
-                p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Rem(0.6), row_gap: Val::Rem(0.6), flex_shrink: 0.0, ..default() }).with_children(|p| for e in list.iter().rev() {
+                p.spawn(theme::grid(if layout.narrow || list.len() == 1 { 1 } else { 2 }, 9.)).with_children(|p| for e in list.iter().rev() {
                     note(p, &l).with_children(|p| {
                         p.spawn(theme::text(e.title.clone(), 0.9, INK));
                         if !e.glyphs.is_empty() { p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Rem(0.45), row_gap: Val::Rem(0.3), padding: UiRect::vertical(Val::Rem(0.1)), ..default() }).with_children(|p| for g in &e.glyphs { p.spawn(theme::icon(icons.get(*g), 1.7, l.soft)); }); }
@@ -110,12 +118,12 @@ fn page(mut commands: Commands, s: Res<Session>, icons: Res<GlyphIcons>, mut st:
         }
         Tab::Pockets => {
             if key.inv.is_empty() { blank(p, "Your pockets are empty.", "Very tidy. Slightly unhelpful.", &l); }
-            for it in &key.inv {
-                note(p, &l).insert(Node { padding: UiRect::all(Val::Rem(0.7)), column_gap: Val::Rem(0.8), align_items: AlignItems::Center, border: UiRect::all(px(1)), border_radius: BorderRadius::all(Val::Rem(0.4)), flex_shrink: 0.0, ..default() }).with_children(|p| {
+            p.spawn(theme::grid(if layout.narrow || key.inv.len() < 2 { 1 } else { 2 }, 9.)).with_children(|p| for it in &key.inv {
+                note(p, &l).insert(Node { padding: UiRect::all(px(9)), column_gap: Val::Rem(0.8), align_items: AlignItems::Center, border: UiRect::all(px(1)), border_radius: BorderRadius::all(Val::Rem(0.4)), flex_shrink: 0.0, ..default() }).with_children(|p| {
                     p.spawn(theme::icon(icons.get(it.glyph()), 2.2, l.soft));
                     p.spawn(Node { flex_direction: FlexDirection::Column, flex_shrink: 1.0, ..default() }).with_children(|p| { p.spawn(theme::text(it.name(), 0.9, INK)); p.spawn(theme::text(it.blurb(), 0.78, INK)); });
                 });
-            }
+            });
         }
     });
     *last = Some(key);
@@ -129,7 +137,7 @@ fn heading(p: &mut ChildSpawnerCommands, t: &str, side: &str, l: &Look) {
 }
 /// An index card.
 fn note<'a>(p: &'a mut ChildSpawnerCommands, l: &Look) -> EntityCommands<'a> {
-    p.spawn((Node { flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.25), padding: UiRect::all(Val::Rem(0.7)), border: UiRect::all(px(1)), border_radius: BorderRadius::all(Val::Rem(0.4)), flex_basis: Val::Rem(18.0), flex_grow: 1.0, min_width: px(0), ..default() }, BackgroundColor(l.card), BorderColor::all(l.line.with_alpha(0.5))))
+    p.spawn((Node { flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.25), padding: UiRect::all(px(9)), border: UiRect::all(px(1)), border_radius: BorderRadius::all(Val::Rem(0.4)), min_width: px(0), ..default() }, BackgroundColor(l.card), BorderColor::all(l.line.with_alpha(0.5))))
 }
 fn lead_row(p: &mut ChildSpawnerCommands, icons: &GlyphIcons, g: Glyph, t: &str, l: &Look) {
     p.spawn(Node { column_gap: Val::Rem(0.7), align_items: AlignItems::Center, flex_shrink: 0.0, ..default() }).with_children(|p| {
@@ -167,16 +175,21 @@ fn hints(g: &Game, me: Era) -> [String; 3] {
     [format!("{who} {}.", era.year()), format!("Look at this{}: {name}.", if mine { "" } else { " (or rather, have them look)" }), exact]
 }
 
-fn wheel(ev: On<PointerScroll>, mut q: Query<(&mut ScrollPosition, &ComputedNode), With<Page>>, rem: Res<RemSize>) {
-    let Ok((mut sp, n)) = q.get_mut(ev.entity) else { return };
-    let d = match ev.unit { bevy::input::mouse::MouseScrollUnit::Line => ev.y * rem.0 * 2.0, bevy::input::mouse::MouseScrollUnit::Pixel => ev.y };
-    nudge(&mut sp, n, -d);
-}
 /// Up/Down (keyboard or gamepad) and Page keys turn over long pages.
-fn scroll(time: Res<Time>, c: Res<Controls>, keys: Res<ButtonInput<KeyCode>>, mut q: Query<(&mut ScrollPosition, &ComputedNode), With<Page>>, rem: Res<RemSize>) {
+fn scroll(time: Res<Time<Real>>, mut c: ResMut<Controls>, keys: Res<ButtonInput<KeyCode>>, mut q: Query<(&mut ScrollPosition, &ComputedNode), With<Page>>, rem: Res<RemSize>) {
     let v = c.held(Act::Down) as i32 as f32 - c.held(Act::Up) as i32 as f32 + 2.0 * (keys.pressed(KeyCode::PageDown) as i32 as f32 - keys.pressed(KeyCode::PageUp) as i32 as f32);
     if v == 0.0 { return; }
-    for (mut sp, n) in &mut q { nudge(&mut sp, n, v * rem.0 * 22.0 * time.delta_secs()); }
+    for (mut sp, n) in &mut q {
+        let before = sp.0.y;
+        nudge(&mut sp, n, v * rem.0 * 22.0 * time.delta_secs());
+        // Let focus move to the hint button once the end of the page is reached.
+        if before != sp.0.y {
+            for a in [Act::Up, Act::Down] {
+                c.just.remove(&a);
+                c.held.remove(&a);
+            }
+        }
+    }
 }
 fn nudge(sp: &mut ScrollPosition, n: &ComputedNode, d: f32) {
     let max = ((n.content_size().y - n.size().y) * n.inverse_scale_factor()).max(0.0);

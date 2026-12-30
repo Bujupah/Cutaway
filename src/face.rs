@@ -16,11 +16,39 @@ impl Face {
     pub fn blank(bg: Option<u32>) -> Self { Self { rows: vec![], fg: 0, bg } }
 }
 /// White-on-transparent icon textures for UI (tint with ImageNode.color).
-#[derive(Resource, Default)] pub struct GlyphIcons(pub HashMap<Glyph, Handle<Image>>);
+#[derive(Resource, Default)] pub struct GlyphIcons(pub HashMap<Glyph, Handle<Image>>, pub Tools);
+
+/// Menu art stays separate from the puzzle glyphs sent over the wire.
+#[derive(Default)]
+pub struct Tools {
+    pub profile: Handle<Image>,
+    pub power: Handle<Image>,
+    pub replies: Handle<Image>,
+    pub music: Handle<Image>,
+    pub voice: Handle<Image>,
+}
 impl GlyphIcons { pub fn get(&self, g: Glyph) -> Handle<Image> { self.0.get(&g).cloned().unwrap_or_default() } }
 
 pub fn plugin(app: &mut App) { app.init_resource::<GlyphIcons>().add_systems(PreStartup, make_icons); }
 fn make_icons(mut icons: ResMut<GlyphIcons>, mut images: ResMut<Assets<Image>>) {
+    let mut render_tool = |art: &Art| {
+        let mut cv = Canvas { w: 96, h: 96, a: vec![0.; 96 * 96] };
+        cv.draw(art, Vec2::splat(48.), 45., 0, 0.);
+        let pixels = cv.a.into_iter().flat_map(|a| [255, 255, 255, (255. * a) as u8]).collect();
+        images.add(Image::new(Extent3d { width: 96, height: 96, depth_or_array_layers: 1 },
+            TextureDimension::D2, pixels, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD))
+    };
+    icons.1.profile = render_tool(Art::new().ring(0., 0.39, 0.36, 0.105)
+        .curve(0.105, "-.78,-.81 -.67,-.51 0,-.19 .67,-.51 .78,-.81"));
+    icons.1.power = render_tool(Art::new().ring(0., -0.07, 0.74, 0.11)
+        .cut().poly("0,0 -.65,1 .65,1").add().pen(0.12, "0,.89 0,.01"));
+    icons.1.replies = render_tool(Art::new().pen(0.095, "-.89,.65,.2 .89,.65,.2 .89,-.5,.2 -.1,-.5 -.55,-.86 -.55,-.5 -.89,-.5,.2 z")
+        .pen(0.115, "-.43,.08 -.41,.08;0,.08 .02,.08;.41,.08 .43,.08"));
+    icons.1.music = render_tool(Art::new().pen(0.11, "-.29,-.52 -.29,.52 .74,.78 .74,-.33")
+        .pen(0.24, "-.55,-.55 -.44,-.55;.48,-.37 .59,-.37"));
+    icons.1.voice = render_tool(Art::new().pen(0.29, "0,.59 0,.13")
+        .curve(0.105, "-.62,.1 -.48,-.28 0,-.5 .48,-.28 .62,.1")
+        .pen(0.1, "0,-.5 0,-.87;-.31,-.87 .31,-.87"));
     for g in Glyph::ALL { icons.0.insert(g, images.add(render(&Face::glyph(g, 0xFFFFFF, None), 128, 128))); }
 }
 /// Rasterise a face into an sRGB RGBA image of w x h pixels.

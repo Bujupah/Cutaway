@@ -175,7 +175,7 @@ fn play(mut b: Local<Bot>, screen: Option<Res<Screen>>, s: Res<Session>, ov: Res
     }
 }
 /// `--menu`: start like a player would, by clicking through the menu and skipping the intro.
-fn front_door(mut n: Local<(u32, usize)>, (mut hold, mut told, mut typed): (Local<Option<Vec2>>, Local<bool>, Local<bool>), (status, focus, fields): (Res<crate::net::NetStatus>, Res<bevy::input_focus::InputFocus>, Query<(Entity, &UiGlobalTransform, &ComputedNode), With<bevy::text::EditableText>>), state: Res<State<AppState>>, screen: Option<Res<Screen>>, btns: Query<(Entity, &UiGlobalTransform, &ComputedNode), With<crate::ui::focus::Btn>>, kids: Query<&Children>, texts: Query<&Text>, mut mouse: ResMut<Mouse>, mut ptr: MessageWriter<PointerInput>, mut keys: MessageWriter<KeyboardInput>, mut exit: MessageWriter<AppExit>) {
+fn front_door(mut n: Local<(u32, usize)>, (mut hold, mut told, mut typed): (Local<Option<Vec2>>, Local<bool>, Local<bool>), (status, focus, fields, online_state): (Res<crate::net::NetStatus>, Res<bevy::input_focus::InputFocus>, Query<(Entity, &UiGlobalTransform, &ComputedNode), With<bevy::text::EditableText>>, Res<crate::online::Online>), state: Res<State<AppState>>, screen: Option<Res<Screen>>, btns: Query<(Entity, &UiGlobalTransform, &ComputedNode), With<crate::ui::focus::Btn>>, kids: Query<&Children>, texts: Query<&Text>, mut mouse: ResMut<Mouse>, mut ptr: MessageWriter<PointerInput>, mut keys: MessageWriter<KeyboardInput>, mut exit: MessageWriter<AppExit>) {
     let Some(screen) = screen else { return };
     n.0 += 1;
     if n.0 % 12 != 0 || n.0 < 48 { return; }
@@ -187,15 +187,23 @@ fn front_door(mut n: Local<(u32, usize)>, (mut hold, mut told, mut typed): (Loca
         return;
     }
     let online = arg("--online");
-    let route: &[&str] = match online.as_deref() { None => &["New solo game", "Begin"], Some("host") => &["Host online game", "Get a join code", "Enter the manor"], Some(_) => &["Join online game", "Join"] };
+    let route: &[&str] = match online.as_deref() { None => &["Local", "Begin"], Some("host") => &["Online", "Get a join code", "Ready"], Some(_) => &["Online", "Join", "Ready"] };
     if let crate::net::NetStatus::Failed(why) = &*status { println!("PLAYTEST FAILED: {why}"); exit.write(AppExit::error()); return; }
     if let (Some("host"), crate::net::NetStatus::Room { code }) = (online.as_deref(), &*status) && !*told { *told = true; println!("ROOM {code}"); }
-    let Some(want) = route.get(n.1) else { return };
-    if *want == "Enter the manor" && std::env::args().any(|a| a == "--wait-for-guest")
-        && !matches!(*status, crate::net::NetStatus::Connected)
-    {
+    let Some(want) = route.get(n.1) else {
+        // Lobby buttons rebuild when a colleague arrives, so a Ready click can miss. Keep asking until the manor opens.
+        let waiting = online_state.lobby.as_ref().is_some_and(|l| !l.ready[l.you as usize]);
+        if online.is_some() && *state.get() == AppState::Menu && waiting {
+            if let Some((_, t, _)) = btns.iter().find(|b| kids.iter_descendants(b.0).any(|k| texts.get(k).is_ok_and(|label| label.0 == "Ready"))) {
+                let at = t.translation;
+                mouse.pos = Some(at); *hold = Some(at);
+                send(at, PointerAction::Move { delta: Vec2::ONE });
+                send(at, PointerAction::Press(PointerButton::Primary));
+            }
+        }
         return;
-    }
+    };
+    if *want == "Ready" && online.as_deref() == Some("host") && !matches!(*status, crate::net::NetStatus::Connected) { return; }
     // Type the code the way a player would: click into the field first.
     if let (Some(code), "Join") = (&online, *want) && !*typed {
         let Some((e, t, _)) = fields.iter().next() else { return };

@@ -1,7 +1,7 @@
 //! Settings overlay: audio, accessibility, gameplay and key bindings. (Owner: menu agent.)
 //! `toggle` and `slider` are also used by the main menu. All edits go straight to `Settings` and are saved a second later.
 use super::{focus::{Btn, Focus, Pressed}, theme::{self, text, BRASS, PAPER}};
-use crate::{bridge::input::{Act, Controls, default_key, key_for, parse_key}, core::*, settings::Settings, sim::Action};
+use crate::{face::GlyphIcons, sim::Glyph, bridge::input::{Act, Controls, default_key, key_for, parse_key}, core::*, settings::Settings, sim::Action};
 use bevy::{input::InputSystems, picking::events::{PointerDrag, PointerDragEnd, PointerPress, PointerRelease}, prelude::*, settings::{SaveSettingsDeferred, SaveSettingsSync}, ui_widgets::{ScrollArea, ScrollIntoView}};
 
 pub const MUTED: Color = Color::srgb(0.72, 0.70, 0.64);
@@ -40,13 +40,13 @@ impl Slide {
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)] enum Tab { #[default] Audio, Access, Play, Keys }
 const TABS: [(Tab, &str); 4] = [(Tab::Audio, "Audio"), (Tab::Access, "Accessibility"), (Tab::Play, "Gameplay"), (Tab::Keys, "Controls")];
-#[derive(Component, Clone, Copy, PartialEq)] enum Do { Tab(Tab), Rebind(Act), ResetKeys, Close }
-#[derive(Component)] struct Root(Tab);
+#[derive(Component, Clone, Copy, PartialEq)] enum Do { Tab(Tab), Group(usize), Rebind(Act), ResetKeys, Close }
+#[derive(Component)] struct Root(Tab, theme::Layout, usize);
 /// The scrolling middle part; keyboard focus scrolls itself into view.
 #[derive(Component)] struct Body;
 #[derive(Component)] struct KeyLabel(Act);
 #[derive(Component)] struct Notice;
-#[derive(Resource, Default)] struct Menu { tab: Tab, back_to: Option<Overlay>, listening: Option<Act>, notice: String, swallow: bool }
+#[derive(Resource, Default)] struct Menu { tab: Tab, group: usize, listening: Option<Act>, notice: String, swallow: bool }
 
 pub fn plugin(app: &mut App) {
     let tab = if cfg!(debug_assertions) { match std::env::var("CUTAWAY_TAB").as_deref() { Ok("access") => Tab::Access, Ok("play") => Tab::Play, Ok("keys") => Tab::Keys, _ => Tab::Audio } } else { Tab::Audio }; // for screenshots
@@ -63,8 +63,8 @@ pub fn plugin(app: &mut App) {
 
 /// Row with a label (and small hint) on the left; `control` fills the right side. Wraps when text is large.
 fn row(p: &mut ChildSpawnerCommands, label: &str, hint: &str, control: impl FnOnce(&mut ChildSpawnerCommands)) {
-    p.spawn(Node { flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, column_gap: rem(1), row_gap: rem(0.2), flex_shrink: 0.0, ..default() }).with_children(|p| {
-        p.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, flex_shrink: 1.0, flex_basis: rem(15), ..default() }).with_children(|p| {
+    p.spawn(Node { flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, column_gap: px(10), row_gap: px(3), flex_shrink: 0.0, ..default() }).with_children(|p| {
+        p.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, flex_shrink: 1.0, min_width: px(0), flex_basis: rem(8), ..default() }).with_children(|p| {
             p.spawn(text(label, 0.95, PAPER));
             if !hint.is_empty() { p.spawn(text(hint, 0.7, MUTED)); }
         });
@@ -74,36 +74,42 @@ fn row(p: &mut ChildSpawnerCommands, label: &str, hint: &str, control: impl FnOn
 /// On/off switch: position, word and colour all say the same thing.
 pub fn toggle(p: &mut ChildSpawnerCommands, flag: Flag, s: &Settings, disabled: bool) -> Entity {
     let on = flag.get(s);
-    p.spawn((flag, Btn { disabled, on }, Node { width: rem(5), height: rem(1.9), flex_shrink: 0.0, align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, flex_direction: switch_dir(on), padding: UiRect::axes(rem(0.35), rem(0.2)), border: px(2).all(), border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(BRASS), BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08)))).with_children(|p| {
+    p.spawn((flag, Btn { disabled, on }, Node { width: rem(4.2), height: px(49), flex_shrink: 0.0, align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, flex_direction: switch_dir(on), padding: UiRect::axes(rem(0.35), rem(0.2)), border: px(2).all(), border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(BRASS), BackgroundColor(theme::INK))).with_children(|p| {
         p.spawn((FlagKnob(flag), Node { width: rem(1.1), height: rem(1.1), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(if on { BRASS } else { MUTED })));
         p.spawn(Node { flex_grow: 1.0, justify_content: JustifyContent::Center, ..default() }).with_children(|p| { p.spawn((FlagText(flag), text(if on { "On" } else { "Off" }, 0.85, PAPER))); });
     }).id()
 }
 fn switch_dir(on: bool) -> FlexDirection { if on { FlexDirection::RowReverse } else { FlexDirection::Row } }
 fn slider(p: &mut ChildSpawnerCommands, sl: Slide, s: &Settings, disabled: bool) {
+    let basis = rem(14);
     let v = sl.get(s);
-    p.spawn(Node { flex_grow: 1.0, flex_basis: rem(15), align_items: AlignItems::Center, column_gap: rem(0.6), ..default() }).with_children(|p| {
-        p.spawn((sl, Btn { disabled, on: false }, Node { flex_grow: 1.0, min_width: rem(7), height: rem(1.9), align_items: AlignItems::Center, padding: UiRect::horizontal(rem(0.9)), border: px(2).all(), border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(BRASS), BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08)))).with_children(|p| {
-            p.spawn((Track, Node { width: percent(100), height: rem(0.4), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.22)))).with_children(|p| {
-                p.spawn((Fill(sl), Node { width: percent(sl.fraction(v) * 100.0), height: percent(100), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(if disabled { MUTED } else { BRASS })));
-                p.spawn((Knob(sl), Node { position_type: PositionType::Absolute, left: percent(sl.fraction(v) * 100.0), top: rem(-0.4), width: rem(1.2), height: rem(1.2), margin: UiRect::left(rem(-0.6)), border: px(3).all(), border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(theme::INK), BackgroundColor(PAPER)));
-            });
-        });
+    p.spawn(Node { flex_grow: 1.0, flex_basis: basis, max_width: percent(100), align_items: AlignItems::Center, column_gap: rem(0.6), ..default() }).with_children(|p| {
+        slider_track(p, sl, s, disabled);
         p.spawn(Node { width: rem(3.2), flex_shrink: 0.0, justify_content: JustifyContent::End, ..default() }).with_children(|p| { p.spawn((SlideText(sl), text(sl.show(v), 0.9, PAPER))); });
     });
 }
 
+fn slider_track(p: &mut ChildSpawnerCommands, sl: Slide, s: &Settings, disabled: bool) {
+    let v = sl.get(s);
+        p.spawn((sl, super::focus::GrabX, Btn { disabled, on: false }, Node { flex_grow: 1.0, min_width: px(40), height: px(50), align_items: AlignItems::Center, padding: UiRect::horizontal(rem(0.72)), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(Color::NONE))).with_children(|p| {
+            p.spawn((Track, Node { width: percent(100), height: rem(0.33), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.22)))).with_children(|p| {
+                p.spawn((Fill(sl), Node { width: percent(sl.fraction(v) * 100.0), height: percent(100), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(if disabled { MUTED } else { BRASS })));
+                p.spawn((Knob(sl), Node { position_type: PositionType::Absolute, left: percent(sl.fraction(v) * 100.0), top: rem(-0.435), width: rem(1.2), height: rem(1.2), margin: UiRect::left(rem(-0.6)), border: px(3).all(), border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(theme::INK), BackgroundColor(PAPER)));
+            });
+        });
+}
+
 // ---------------------------------------------------------------- opening and closing
 
-/// Settings return to whatever opened them: the pause menu, the game, or the main menu.
+/// Settings sit on the overlay stack, so Back returns to pause, the game, or the main menu.
 fn remember_origin(ov: Res<Overlay>, mut menu: ResMut<Menu>, mut last: Local<Overlay>) {
-    if *ov == Overlay::Settings { if *last != Overlay::Settings { menu.back_to = (*last == Overlay::Pause).then_some(Overlay::Pause); menu.notice.clear(); } }
-    else if menu.listening.is_some() { menu.listening = None; }
+    if *ov == Overlay::Settings && *last != Overlay::Settings { menu.notice.clear(); }
+    else if *ov != Overlay::Settings && menu.listening.is_some() { menu.listening = None; }
     if *last != *ov { *last = ov.clone(); }
 }
-fn close_key(c: Res<Controls>, mut ov: ResMut<Overlay>, mut menu: ResMut<Menu>, mut prev: Local<bool>) {
+fn close_key(c: Res<Controls>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, menu: Res<Menu>, mut prev: Local<bool>) {
     let open = *ov == Overlay::Settings;
-    if open && *prev && menu.listening.is_none() && !menu.swallow && c.just(Act::Back) { *ov = menu.back_to.take().unwrap_or_default(); }
+    if open && *prev && menu.listening.is_none() && !menu.swallow && c.just(Act::Back) { stack.pop(&mut ov); }
     *prev = *ov == Overlay::Settings;
 }
 /// Shoulder buttons and Page Up / Down flip through the tabs.
@@ -113,45 +119,95 @@ fn switch_tab(ov: Res<Overlay>, keys: Res<ButtonInput<KeyCode>>, pads: Query<&Ga
     let step = (pad(GamepadButton::RightTrigger) || keys.just_pressed(KeyCode::PageDown)) as i32 - (pad(GamepadButton::LeftTrigger) || keys.just_pressed(KeyCode::PageUp)) as i32;
     if step != 0 { let i = TABS.iter().position(|t| t.0 == menu.tab).unwrap_or(0) as i32; menu.tab = TABS[(i + step).rem_euclid(TABS.len() as i32) as usize].0; }
 }
-fn open(mut commands: Commands, ov: Res<Overlay>, q: Query<(Entity, &Root)>, menu: Res<Menu>, s: Res<Settings>, session: Res<Session>, state: Res<State<AppState>>, mut focus: ResMut<Focus>) {
+fn open(icons: Res<GlyphIcons>, layout: Res<theme::Layout>, mut commands: Commands, ov: Res<Overlay>, q: Query<(Entity, &Root)>, menu: Res<Menu>, s: Res<Settings>, session: Res<Session>, state: Res<State<AppState>>, mut focus: ResMut<Focus>) {
     let want = *ov == Overlay::Settings;
     let mut present = false;
-    for (e, r) in &q { if want && r.0 == menu.tab { present = true; } else { commands.entity(e).despawn(); } }
+    for (e, r) in &q { if want && r.0 == menu.tab && r.1 == *layout && r.2 == menu.group { present = true; } else { commands.entity(e).despawn(); } }
     if !want || present { return; }
     let joined = session.mode == Mode::Join && *state.get() != AppState::Menu;
     // A guest sees the host's rules, not their own preferences.
     let mut s = s.clone();
     if joined { s.relaxed = session.game.relaxed; s.sync_secs = session.game.sync_secs; }
     let mut current = None;
-    commands.spawn((theme::overlay_root(), Root(menu.tab))).with_children(|p| {
-        let mut card = p.spawn(theme::card(46.0));
-        card.entry::<Node>().and_modify(|mut n| { n.height = rem(31); n.overflow = Overflow::visible(); });
-        card.with_children(|p| {
-            p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: rem(0.5), row_gap: rem(0.4), align_items: AlignItems::Center, flex_shrink: 0.0, ..default() }).with_children(|p| {
-                for (t, name) in TABS {
-                    let mut b = p.spawn((theme::button(name), Do::Tab(t)));
-                    if t == menu.tab { b.entry::<Btn>().and_modify(|mut b| b.on = true); current = Some(b.id()); }
-                }
-                p.spawn(Node { flex_grow: 1.0, ..default() });
-                p.spawn((theme::button("Done"), Do::Close));
+    let grouped = layout.compact && menu.tab == Tab::Keys;
+    commands.spawn((theme::overlay_root(), Root(menu.tab, *layout, menu.group))).with_children(|p| {
+        let width = if !grouped && menu.tab == Tab::Keys { 56. } else { 47. };
+        let mut card = p.spawn(theme::card(width));
+        if layout.short {
+            card.entry::<Node>().and_modify(|mut n| {
+                n.padding = UiRect::all(px(10));
+                n.row_gap = px(6);
             });
-            p.spawn(Node { width: percent(100), height: px(2), flex_shrink: 0.0, ..default() }).insert(BackgroundColor(BRASS.with_alpha(0.5)));
-            p.spawn((Body, ScrollArea, Node { flex_direction: FlexDirection::Column, row_gap: rem(0.7), flex_grow: 1.0, flex_shrink: 1.0, flex_basis: px(0), min_height: px(0), overflow: Overflow::scroll_y(), padding: UiRect::axes(rem(0.3), rem(0.3)), ..default() })).with_children(|p| match menu.tab {
-                Tab::Audio => audio(p, &s), Tab::Access => access(p, &s), Tab::Play => play(p, &s, joined, session.owner, session.mode == Mode::Host), Tab::Keys => keys(p, &s),
+        }
+        card.with_children(|p| {
+            if !layout.short {
+                p.spawn(Node { align_items: AlignItems::Center, column_gap: px(12), flex_shrink: 0.,
+                    padding: UiRect::bottom(px(8)), ..default() }).with_children(|p| {
+                    p.spawn(theme::icon(icons.get(Glyph::Gear), 1.5, BRASS));
+                    p.spawn((text("Settings", 1.36, PAPER), Node { flex_grow: 1., ..default() }));
+                    p.spawn((theme::tool(icons.get(Glyph::Cross), "Close settings"), Do::Close));
+                });
+            }
+            p.spawn(Node { align_items: AlignItems::Stretch, column_gap: px(12), flex_shrink: 0., ..default() }).with_children(|p| {
+                p.spawn(Node { flex_grow: 1., flex_basis: px(0), ..theme::grid(if layout.tight { 2 } else { 4 }, 7.) }).with_children(|p| {
+                    for (t, name) in TABS {
+                        let label = if layout.compact { match t {
+                            Tab::Access => "Access", Tab::Play => "Play", Tab::Keys => "Controls", _ => name,
+                        }} else { name };
+                        let selected = t == menu.tab;
+                        let mut tab = p.spawn((Do::Tab(t), Btn { on: selected, disabled: false },
+                            Node { padding: UiRect::all(px(4)), border: UiRect::bottom(px(3)),
+                                border_radius: BorderRadius::all(px(5)), ..theme::btn_node() },
+                            BackgroundColor(if selected { BRASS.with_alpha(0.15) } else { Color::BLACK.with_alpha(0.16) }),
+                            BorderColor::all(if selected { BRASS } else { PAPER.with_alpha(0.18) })));
+                        tab.with_child((Pickable::IGNORE, text(label, 0.92, if selected { theme::hex(0xFFDA88) } else { PAPER })));
+                        if selected { current = Some(tab.id()); }
+                    }
+                });
+                if layout.short { p.spawn((theme::tool(icons.get(Glyph::Cross), "Close settings"), Do::Close)); }
+            });
+            p.spawn((Body, ScrollArea, theme::Thumbed::default(), Node {
+                padding: UiRect { left: px(5), right: px(11), ..UiRect::vertical(px(5)) },
+                row_gap: px(if layout.short { 5 } else { 15 }), ..theme::card_body_fit()
+            })).with_children(|p| match menu.tab {
+                Tab::Audio => audio(p, &s, *layout, &icons),
+                Tab::Access => access(p, &s, *layout),
+                Tab::Play => play(p, &s, joined, session.owner, session.mode == Mode::Host),
+                Tab::Keys => keys(p, &s, *layout, grouped.then_some(menu.group), &mut current),
             });
         });
     });
     focus.0 = current;
 }
-fn audio(p: &mut ChildSpawnerCommands, s: &Settings) {
-    row(p, "Master volume", "Everything at once.", |p| slider(p, Slide::Master, s, false));
-    row(p, "Music", "Two bands, seventy years apart.", |p| slider(p, Slide::Music, s, false));
-    row(p, "Sound effects", "Clunks, steam, and the goose.", |p| slider(p, Slide::Sfx, s, false));
-    row(p, "Voice", "Barnaby, who has opinions.", |p| slider(p, Slide::Voice, s, false));
-    row(p, "Mute all", "Every puzzle can be solved in silence.", |p| { toggle(p, Flag::Muted, s, false); });
+fn audio(p: &mut ChildSpawnerCommands, s: &Settings, layout: theme::Layout, icons: &GlyphIcons) {
+    let short = layout.short;
+    p.spawn(theme::grid(if layout.narrow { 1 } else { 2 }, if short { 8. } else { 16. })).with_children(|p| {
+        for (label, sl, icon) in [
+            ("Master volume", Slide::Master, icons.get(Glyph::Speaker)),
+            ("Music", Slide::Music, icons.1.music.clone()),
+            ("Sound effects", Slide::Sfx, icons.get(Glyph::Bell)),
+            ("Voice", Slide::Voice, icons.1.voice.clone()),
+        ] {
+            p.spawn((Node { flex_direction: FlexDirection::Column, min_width: px(0),
+                border_radius: BorderRadius::all(px(12)), row_gap: px(if short { 0 } else { 9 }),
+                padding: UiRect::axes(px(if short { 10 } else { 19 }), px(if short { 4 } else { 16 })),
+                ..default() }, BackgroundColor(PAPER.with_alpha(0.065)))).with_children(|p| {
+                p.spawn(Node { align_items: AlignItems::Center, column_gap: px(9), ..default() }).with_children(|p| {
+                    p.spawn(theme::icon(icon, 1.2, BRASS));
+                    p.spawn((text(label, 0.9, PAPER), Node { flex_grow: 1., ..default() }));
+                    p.spawn((SlideText(sl), text(sl.show(sl.get(s)), 0.9, theme::TEAL_TEXT)));
+                });
+                slider_track(p, sl, s, false);
+            });
+        }
+    });
+    row(p, "Mute all", if short { "" } else { "Keep your volume levels for when sound returns." },
+        |p| { toggle(p, Flag::Muted, s, false); });
 }
-fn access(p: &mut ChildSpawnerCommands, s: &Settings) {
-    row(p, "Text size", "Applies when you let go of the slider.", |p| slider(p, Slide::TextSize, s, false));
+fn access(p: &mut ChildSpawnerCommands, s: &Settings, layout: theme::Layout) {
+    let cols = if layout.narrow { 1 } else { 2 };
+    p.spawn(Node { column_gap: px(24), ..theme::grid(cols, if layout.short { 6. } else { 14. }) }).with_children(|p| {
+    row(p, "Text size", "", |p| slider(p, Slide::TextSize, s, false));
     for (f, label, hint) in [
         (Flag::Subtitles, "Subtitles", "Show what Barnaby says."),
         (Flag::Captions, "Sound captions", "Describe important sounds in words."),
@@ -160,7 +216,12 @@ fn access(p: &mut ChildSpawnerCommands, s: &Settings) {
         (Flag::ReduceMotion, "Reduce motion", "Calms the camera, shakes and flashes."),
         (Flag::Markers, "Always show markers", "Mark every object you can use."),
         (Flag::ToggleDrag, "Click to orbit", "Click to start turning the view, click again to stop. No holding."),
-    ] { row(p, label, hint, |p| { toggle(p, f, s, false); }); }
+    ] {
+        row(p, label, if layout.short { "" } else { hint }, |p| {
+            toggle(p, f, s, false);
+        });
+    }
+    });
 }
 fn play(p: &mut ChildSpawnerCommands, s: &Settings, joined: bool, owner: bool, host: bool) {
     if owner { p.spawn(text("These rules were settled when you opened the room. Your next game follows your changes.", 0.85, BRASS)); }
@@ -169,22 +230,40 @@ fn play(p: &mut ChildSpawnerCommands, s: &Settings, joined: bool, owner: bool, h
     row(p, "Relaxed mode", "Removes time pressure from the puzzles.", |p| { toggle(p, Flag::Relaxed, s, joined); });
     row(p, "Exit lever window", "How far apart the two exit levers may be pulled.", |p| slider(p, Slide::SyncWindow, s, joined));
 }
-fn keys(p: &mut ChildSpawnerCommands, s: &Settings) {
-    p.spawn(Node { flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, column_gap: rem(1), row_gap: rem(0.4), flex_shrink: 0.0, ..default() }).with_children(|p| {
-        p.spawn((Notice, text(KEYS_HINT, 0.8, BRASS), Node { flex_shrink: 1.0, flex_grow: 1.0, flex_basis: rem(18), min_height: rem(1), ..default() }));
-        p.spawn((theme::button("Reset to defaults"), Do::ResetKeys));
+// Related actions stay on the same page on short screens.
+const GROUPS: [(&str, std::ops::Range<usize>); 4] = [
+    ("Move", 0..4), ("Actions", 4..7), ("Tools", 7..13), ("View", 13..19),
+];
+
+fn keys(p: &mut ChildSpawnerCommands, s: &Settings, layout: theme::Layout, group: Option<usize>, current: &mut Option<Entity>) {
+    let columns = if layout.narrow { 1 } else if group.is_some() { 2 } else { 3 };
+    if let Some(selected) = group {
+        p.spawn(theme::grid(if layout.narrow { 3 } else { 5 }, 7.)).with_children(|p| {
+            for (i, (name, _)) in GROUPS.iter().enumerate() {
+                let mut b = p.spawn((theme::button(*name), Do::Group(i)));
+                if i == selected {
+                    b.entry::<Btn>().and_modify(|mut b| b.on = true);
+                    *current = Some(b.id());
+                }
+            }
+            p.spawn((theme::button("Reset"), Do::ResetKeys));
+        });
+    }
+    p.spawn(Node { align_items: AlignItems::Center, flex_shrink: 0., ..default() }).with_children(|p| {
+        p.spawn((Notice, text(KEYS_HINT, 0.8, BRASS), Node { flex_grow: 1., ..default() }));
+        if group.is_none() { p.spawn((theme::button("Reset to defaults"), Do::ResetKeys)); }
     });
-    p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: rem(1.6), row_gap: rem(0.4), flex_shrink: 0.0, ..default() }).with_children(|p| {
-        for a in Act::ALL {
-            p.spawn(Node { flex_grow: 1.0, flex_shrink: 1.0, flex_basis: rem(18), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, column_gap: rem(0.6), ..default() }).with_children(|p| {
-                p.spawn((text(act_name(a), 0.9, PAPER), Node { flex_shrink: 1.0, ..default() }));
-                let mut b = p.spawn((Do::Rebind(a), theme::button("")));
-                b.entry::<Node>().and_modify(|mut n| { n.width = rem(8.5); n.flex_shrink = 0.0; n.padding = UiRect::axes(rem(0.4), rem(0.25)); });
-                b.despawn_children().with_children(|p| { p.spawn((KeyLabel(a), text(key_name(key_for(a, &s.bindings)), 0.85, PAPER))); });
+    p.spawn(Node { column_gap: px(22), ..theme::grid(columns, 6.) }).with_children(|p| {
+        let range = group.map_or(0..Act::ALL.len(), |i| GROUPS[i].1.clone());
+        for &a in &Act::ALL[range] {
+            p.spawn(Node { align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween,
+                column_gap: px(5), ..default() }).with_children(|p| {
+                p.spawn(text(act_name(a), 0.82, PAPER));
+                p.spawn((Do::Rebind(a), Btn::default(), theme::BtnSkin::default(), BorderColor::DEFAULT,
+                    Node { width: percent(46), padding: UiRect::all(px(4)), ..theme::btn_node() }))
+                    .with_child((KeyLabel(a), text(key_name(key_for(a, &s.bindings)), 0.8, PAPER), TextLayout::justify(Justify::Center)));
             });
         }
-        // An odd number of actions: keep the last one in its column.
-        p.spawn(Node { flex_grow: 1.0, flex_basis: rem(18), ..default() });
     });
 }
 const KEYS_HINT: &str = "Pick an action, then press its new key.";
@@ -209,14 +288,15 @@ pub fn key_name(k: KeyCode) -> String {
 
 // ---------------------------------------------------------------- input
 
-fn press(mut ev: MessageReader<Pressed>, dos: Query<&Do>, flags: Query<&Flag>, mut s: ResMut<Settings>, mut menu: ResMut<Menu>, mut ov: ResMut<Overlay>, mut commands: Commands) {
+fn press(mut ev: MessageReader<Pressed>, dos: Query<&Do>, flags: Query<&Flag>, mut s: ResMut<Settings>, mut menu: ResMut<Menu>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, mut commands: Commands) {
     // Clicking anything while waiting for a key cancels the wait.
     if menu.listening.is_some() || menu.swallow { if ev.read().count() > 0 { menu.listening = None; } return; }
     for e in ev.read() {
         if let Ok(f) = flags.get(e.0) { f.flip(&mut s); commands.queue(SaveSettingsDeferred::default()); }
         match dos.get(e.0) {
             Ok(Do::Tab(t)) => menu.tab = *t,
-            Ok(Do::Close) => *ov = menu.back_to.take().unwrap_or_default(),
+            Ok(Do::Group(i)) => menu.group = *i,
+            Ok(Do::Close) => stack.pop(&mut ov),
             Ok(Do::ResetKeys) => { s.bindings.clear(); menu.notice = "All keys are back to their defaults.".into(); commands.queue(SaveSettingsDeferred::default()); }
             Ok(Do::Rebind(a)) => menu.listening = Some(*a),
             Err(_) => {}
@@ -284,7 +364,7 @@ fn slide_keys(time: Res<Time<Real>>, c: Res<Controls>, mut focus: ResMut<Focus>,
     let dir = |f: fn(&Controls, Act) -> bool| f(&c, Act::Right) as i32 - f(&c, Act::Left) as i32;
     let (just, held) = (dir(Controls::just), dir(Controls::held));
     let vertical = c.just(Act::Up) || c.just(Act::Down);
-    if let Some(e) = last.filter(|_| (just != 0 || held != 0) && !vertical) && let Ok((sl, b)) = q.get(e) {
+    if let Some(e) = last.filter(|e| Some(*e) == focus.0 && (just != 0 || held != 0) && !vertical) && let Ok((sl, b)) = q.get(e) {
         *hold = if held != 0 { *hold + time.delta_secs() } else { 0.0 };
         let mut step = just;
         if just == 0 && *hold > 0.4 { step = held; *hold -= 0.07; }
@@ -343,6 +423,11 @@ mod tests {
         let mut keys: Vec<_> = Act::ALL.iter().map(|a| format!("{:?}", key_for(*a, &b))).collect();
         keys.sort(); keys.dedup();
         assert_eq!(keys.len(), 19);
+    }
+    #[test]
+    fn compact_bindings_cover_each_action_once() {
+        let indices: Vec<_> = GROUPS.into_iter().flat_map(|(_, range)| range).collect();
+        assert_eq!(indices, (0..Act::ALL.len()).collect::<Vec<_>>());
     }
     #[test]
     fn slider_steps_are_clean() {

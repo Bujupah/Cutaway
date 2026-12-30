@@ -1,13 +1,16 @@
 //! What the game and `cutaway-server` say to each other: one JSON message per WebSocket text frame.
 //!
-//!   player -> server  `Hello`, then one of `Create` / `Join` / `Rejoin`, then `Intent`s
-//!   server -> player  `Refused` | `Denied` | `Seat`, then `Snapshot`, then `Applied` for everything the server applies,
-//!                     and now and then `Check` so that a diverged player can ask for a fresh snapshot.
+//!   player -> server  `Hello`, then one of `Create` / `Join` / `Rejoin`, then lobby messages, then `Intent`s
+//!   server -> player  `Refused` | `Denied` | `Seat`, then `Lobby` while the room is open, then `Snapshot` once it starts,
+//!                     then `Applied` for everything the server applies, and now and then `Check` so that a diverged
+//!                     player can ask for a fresh snapshot.
 use crate::{Action, Era, Game, Stamped};
 use serde::{Deserialize, Serialize};
 
 /// Bump when messages change meaning without changing the rules; everything else is caught by `version()`.
-const WIRE: u64 = 1;
+const WIRE: u64 = 2;
+/// Seconds both players stay ready before a new room starts.
+pub const READY_SECS: u8 = 3;
 /// Path of the WebSocket on the server.
 pub const PATH: &str = "/play";
 pub const DEFAULT_PORT: u16 = 5925;
@@ -20,14 +23,18 @@ pub const SILENCE_SECS: u64 = 15;
 pub enum ToServer {
     /// Always first. Keep unchanged: every version must be able to read it.
     Hello { version: u64 },
-    /// Open a room with this game (new or continued). The sender owns it and plays `era`.
-    Create { game: Box<Game>, era: Era },
+    /// Open a room with this game (new or continued). The sender owns it. `era` is only set when continuing a save.
+    Create { game: Box<Game>, name: String, era: Option<Era> },
     /// Take the free seat of a room.
-    Join { code: String },
+    Join { code: String, name: String },
     /// Come back after a lost connection. If the server forgot the room (restart), it is rebuilt from `game`.
-    Rejoin { seat: Seat, game: Option<Box<Game>> },
-    /// Owner only: leave the lobby and start the clock.
+    Rejoin { seat: Seat, game: Option<Box<Game>>, name: String },
+    /// Owner only: leave the lobby and start the clock. The waiting room normally starts itself after both players are ready.
     Begin,
+    /// Lobby only: this player is ready, or not.
+    Ready(bool),
+    /// Host only, new rooms: seed and relaxed mode for the waiting room.
+    Setup { seed: u64, relaxed: bool },
     Intent(Action),
     /// Nothing; the server reads keep-alive frames as this.
     Idle,
@@ -41,17 +48,36 @@ pub enum ToPlayer {
     Refused { version: u64 },
     Denied(Deny),
     Seat(Seat),
+    /// Waiting room: names, ready flags, seed and the start countdown.
+    Lobby(Lobby),
     Snapshot { game: Box<Game>, your_era: Era },
     Applied(Stamped),
     Check(u64),
     /// Is the other player connected?
     Partner(bool),
 }
+/// What both players see before a join-code game starts.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Lobby {
+    pub code: String,
+    /// 0 is the host, 1 is the guest.
+    pub you: u8,
+    pub host: bool,
+    pub names: [Option<String>; 2],
+    pub ready: [bool; 2],
+    pub seed: u64,
+    pub relaxed: bool,
+    /// Seconds left once both players are ready. `None` while waiting.
+    pub countdown: Option<u8>,
+    /// Continued games keep their seed and rules.
+    pub continued: bool,
+}
 /// A player's place in a room, and the proof that it is theirs.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Seat { pub code: String, /// secret of the room, known to its two players
     pub key: String, pub era: Era, pub owner: bool, /// false while the owner is still in the lobby
-    pub began: bool }
+    pub began: bool, /// lobby slot: 0 host, 1 guest. After the game starts this matches `era`.
+    #[serde(default)] pub slot: u8 }
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deny { NoSuchRoom, Full, ServerFull, TooManyTries, BadGame }
 impl Deny {
@@ -94,6 +120,12 @@ pub fn code_from(random: u64) -> String {
     let n = WORDS.len() as u64;
     format!("{}-{}-{}", WORDS[(random % n) as usize], WORDS[(random / n % n) as usize], 100 + random / (n * n) % 900)
 }
+/// A name that can sit in a lobby slot: trimmed, no controls, at most 20 characters.
+pub fn clean_name(name: &str) -> String {
+    let s: String = name.chars().filter(|c| !c.is_control()).take(20).collect();
+    let s = s.trim().to_string();
+    if s.is_empty() { "Player".into() } else { s }
+}
 /// Tidy a typed code; None if it cannot be one (so it is an address, or a typo).
 pub fn parse_code(text: &str) -> Option<String> {
     let parts: Vec<String> = text.split(|c: char| c == '-' || c.is_whitespace()).filter(|p| !p.is_empty()).map(str::to_uppercase).collect();
@@ -108,6 +140,9 @@ mod tests {
     #[test] fn codes() {
         for i in 0..5000u64 { let c = code_from(i.wrapping_mul(0x9E37_79B9_7F4A_7C15)); assert_eq!(parse_code(&c), Some(c)); }
         assert_eq!(parse_code("  goose valve 427 ").as_deref(), Some("GOOSE-VALVE-427"));
+        assert_eq!(clean_name("  Ada  "), "Ada");
+        assert_eq!(clean_name(""), "Player");
+        assert_eq!(clean_name(&"x".repeat(30)).len(), 20);
         for bad in ["", "GOOSE-427", "192.168.1.20", "192.168.1.20:5924", "my-host-1", "a.b-c-123", "localhost"] { assert_eq!(parse_code(bad), None, "{bad}"); }
     }
     #[test] fn games_fit_in_a_message() {

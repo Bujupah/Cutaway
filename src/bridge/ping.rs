@@ -30,7 +30,7 @@ fn tint(e: Era) -> Color { match e { Era::Curator => theme::BRASS, Era::Archivis
 /// Keep a room-local point inside the diorama.
 fn in_room(p: Vec3) -> Vec3 { p.clamp(vec3(-5.4, 0.0, -5.4), vec3(5.4, 5.4, 5.4)) }
 
-fn open(mouse: Res<Mouse>, mut c: ResMut<Controls>, h: Res<Hover>, s: Res<Session>, state: Res<State<AppState>>, mut ov: ResMut<Overlay>, cam: Query<(&Camera, &GlobalTransform), With<MainCam>>, kids: Query<&Children>, parts: Query<(&Aabb, &GlobalTransform, &InheritedVisibility), Without<Overlaid>>) {
+fn open(mouse: Res<Mouse>, mut c: ResMut<Controls>, h: Res<Hover>, s: Res<Session>, state: Res<State<AppState>>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, cam: Query<(&Camera, &GlobalTransform), With<MainCam>>, kids: Query<&Children>, parts: Query<(&Aabb, &GlobalTransform, &InheritedVisibility), Without<Overlaid>>) {
     if *state.get() != AppState::Playing || ov.open() { return; }
     if !(mouse.click[2] || c.take(Act::Ping)) { return; }
     let Ok((cam, gt)) = cam.single() else { return };
@@ -42,14 +42,14 @@ fn open(mouse: Res<Mouse>, mut c: ResMut<Controls>, h: Res<Hover>, s: Res<Sessio
     let pos = o + in_room(p - o);
     let view = cam.logical_viewport_size().unwrap_or(vec2(1280.0, 800.0));
     let screen = mouse.pos.filter(|_| !h.keys && mouse.world).or_else(|| cam.world_to_viewport(gt, pos).ok()).unwrap_or(view / 2.0);
-    *ov = Overlay::PingWheel { pos, prop: h.prop.map(|p| p.1), screen };
+    stack.push(&mut ov, Overlay::PingWheel { pos, prop: h.prop.map(|p| p.1), screen });
 }
 
 /// Sector of the wheel for an offset from its centre: 0 up, 1 right, 2 down, 3 left.
 fn sector(d: Vec2) -> usize { ((d.x.atan2(-d.y) / FRAC_PI_2).round() as i32).rem_euclid(4) as usize }
 fn petal_dir(i: usize) -> Vec2 { [Vec2::NEG_Y, Vec2::X, Vec2::Y, Vec2::NEG_X][i] }
 
-fn wheel((scale, time): (Res<UiScale>, Res<Time<Real>>), mouse: Res<Mouse>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>, set: Res<Settings>, rem: Res<RemSize>, icons: Res<GlyphIcons>, s: Res<Session>, mut c: ResMut<Controls>, mut ov: ResMut<Overlay>, cam: Query<&Camera, With<MainCam>>,
+fn wheel((scale, time): (Res<UiScale>, Res<Time<Real>>), mouse: Res<Mouse>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>, set: Res<Settings>, rem: Res<RemSize>, icons: Res<GlyphIcons>, s: Res<Session>, mut c: ResMut<Controls>, (mut ov, mut stack): (ResMut<Overlay>, ResMut<OverlayStack>), cam: Query<&Camera, With<MainCam>>,
     mut q: Query<(Entity, &mut Wheel)>, mut body: Query<&mut UiTransform, (With<WheelBody>, Without<Petal>)>, mut petals: Query<(&Petal, &mut UiTransform, &mut BackgroundColor, &mut BorderColor), Without<WheelBody>>, mut out: MessageWriter<Intent>, mut commands: Commands) {
     let Overlay::PingWheel { pos, prop, screen } = *ov else { for (e, _) in &q { commands.entity(e).despawn(); } return };
     let Ok((_, mut w)) = q.single_mut() else {
@@ -75,7 +75,7 @@ fn wheel((scale, time): (Res<UiScale>, Res<Time<Real>>), mouse: Res<Mouse>, butt
     let pick = digit.or(if click || flick || again || yes { w.sel } else { None });
     let cancel = c.take(Act::Back) || buttons.just_pressed(MouseButton::Right) || (click || again) && w.sel.is_none();
     if let Some(i) = pick { out.write(Intent { era: s.era, action: Action::Ping { icon: PingIcon::ALL[i], pos: (pos - room_origin(s.era)).to_array(), prop } }); }
-    if pick.is_some() || cancel { *ov = Overlay::None; }
+    if pick.is_some() || cancel { stack.pop(&mut ov); }
     let k = if set.reduce_motion { 1.0 } else { let x = (w.age / 0.16).min(1.0); 1.0 - (1.0 - x).powi(3) };
     for mut t in &mut body { t.scale = Vec2::splat(0.6 + 0.4 * k); }
     for (p, mut t, mut bg, mut b) in &mut petals {

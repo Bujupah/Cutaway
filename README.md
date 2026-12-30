@@ -13,10 +13,12 @@ The first build takes a while (Bevy is large). `cargo run` also works and builds
 
 The same game also runs in a phone or desktop browser. Build it with `python3 packaging/web.py`, start the server, then open `http://127.0.0.1:5925/web/`. Play in landscape. Tap a prop to use it, hold for its second action, drag to orbit, and pinch to zoom.
 
-- **New solo game**: you play both eras and press Tab to swap.
-- **Host online game**: *Get a join code*, and tell it to your friend. Or *Same network, no server*, which shows your
-  address instead (UDP port 5924).
-- **Join online game**: type the code or the address.
+- First launch asks for a name of up to 20 characters. Your partner sees it in the waiting room.
+  The game remembers it on this device. To change it, select the profile icon beside the settings gear.
+- **Local**: you play both eras and press Tab to swap. Pick a seed and relaxed mode, then Begin.
+- **Online**: type a join code, or *Get a join code* and tell it to your friend. Both of you ready up; the server
+  picks who is Curator and who is Archivist, then the game starts after a short countdown. *Same network, no server*
+  still shows your address instead (UDP port 5924).
 
 The Study, the Clocktower and the Observatory contain 14 enigmas. Each new game changes the codes and answers.
 Once per chapter, new ink appears on the shared blueprint. Compare the two eras' clues to arrange a parade,
@@ -40,6 +42,10 @@ Solo and hosted games are saved, and the main menu offers to continue.
 Use **+** and **−** in the lower right to zoom in small steps. Select the percentage to reset zoom, pan
 and rotation. The eye toggles prop markers. Select an inventory item to read its description.
 
+Open chat to type a message and press Enter or select Send. The speech bubble beside Close opens
+quick replies. Selecting one sends it immediately and preserves your draft.
+After the finale, use the eye to hide or show your results. Select Main menu to return.
+
 Keys can be changed under Settings, Controls. Text size, contrast, captions, reduced motion and relaxed timing are there too.
 
 ## Development
@@ -55,6 +61,14 @@ Keys can be changed under Settings, Controls. Text size, contrast, captions, red
   `--online host` and `--online CODE` do the same for two copies playing together.
   Add `--wait-for-guest` to the host command to test joining before the host enters the manor.
 - `cargo run -- --shot out.png [--chapter ...] [--era a|b] [--steps N]` saves a screenshot without opening a window.
+  Use `--ui settings --size 844x390 --safe 44,0,44,21` to preview a landscape phone with left, top, right and bottom insets.
+  Add `--text-scale 1.5` to check enlarged text. For menu previews use `--ui menu` and set `CUTAWAY_PAGE` to
+  `local`, `online`, `name` or `lobby` in debug builds. Set `CUTAWAY_LOBBY=1` for a sample room.
+- For input checks in debug builds, use `cargo run -- --shot chat.png --review chat --size 844x390 --safe 44,0,44,21`.
+  Use `--review replies` to leave the chooser open, or `--ui menu --review settings` to try the settings controls.
+  With `VICTORY_AT=60` and `--ui victory`, the `victory`, `scenery` and `finish` review routes test the
+  eye toggle and return to the menu. For name checks use `--ui menu --profile-test` with the review routes
+  `first`, `register`, `restart`, `edit` and `edited`, in order, starting with an empty test profile.
 - `tools/blender/*.py` regenerate the models in `assets/models`. `credits.txt` lists where everything comes from.
 
 ## Desktop releases
@@ -103,7 +117,7 @@ which connects the primary Bevy window to the iOS scene.
 
 Play in landscape. Tap a prop to use it, hold for half a second and release for its
 second action, drag to orbit, or use two fingers to pan and pinch to zoom. Tap the
-hourglass at the lower left to swap eras in solo play. Swipe vertically to scroll a panel.
+hourglass at the lower left to swap eras in solo play. Swipe vertically for longer journal entries, chat history, and panels that overflow at larger text sizes.
 
 ### Web and phones
 

@@ -15,7 +15,7 @@ pub const TEAL_TEXT: Color = Color::srgb(0.45, 0.82, 0.80);
 /// Secondary text on dark cards (still above 4.5:1).
 pub const SOFT: Color = Color::srgb(0.75, 0.71, 0.62);
 pub const CARD: Color = Color::srgba(0.07, 0.10, 0.12, 0.94);
-pub const DIM: Color = Color::srgba(0.02, 0.03, 0.04, 0.55);
+pub const DIM: Color = Color::srgba(0.02, 0.03, 0.04, 0.78);
 
 /// How the UI looks right now. Follows the viewed era and the accessibility settings.
 #[derive(Resource, Clone, Copy, PartialEq, Debug)] pub struct Look { pub era: Era, pub contrast: bool, /// reduce motion: snap instead of animating
@@ -43,22 +43,43 @@ pub fn text(s: impl Into<String>, rem: f32, color: Color) -> impl Bundle { (Text
 /// Icon image (`GlyphIcons::get`) tinted with `color`, `size` in rem.
 pub fn icon(img: Handle<Image>, size: f32, color: Color) -> impl Bundle { (ImageNode { image: img, color, ..default() }, Node { width: Val::Rem(size), height: Val::Rem(size), flex_shrink: 0.0, ..default() }, Ink(color)) }
 /// Standard button with a label. React to `focus::Pressed(entity)`.
-pub fn button(label: impl Into<String>) -> impl Bundle { (btn_base(), children![text(label, 0.95, PAPER)]) }
+pub fn button(label: impl Into<String>) -> impl Bundle { (btn_base(), children![(text(label, 0.95, PAPER), TextLayout::justify(Justify::Center))]) }
 /// Icon-only or icon + label button.
 pub fn icon_button(img: Handle<Image>, label: impl Into<String>) -> impl Bundle {
     let label = label.into();
     let gap = if label.is_empty() { 0.0 } else { 0.4 };
     (Btn::default(), BtnSkin::default(), Node { column_gap: Val::Rem(gap), ..btn_node() }, BorderColor::all(BRASS), BackgroundColor(Color::NONE), children![icon(img, 1.6, PAPER), text(label, 0.85, PAPER)])
 }
+/// A fixed hit area independent of text scale. The same label powers focus
+/// and pointer hints and the accessible name of the Bevy button.
+pub fn tool(img: Handle<Image>, label: impl Into<String>) -> impl Bundle {
+    let label = label.into();
+    (bevy::ui_widgets::Button, Btn::default(), BtnSkin::default(), Tip(label.clone()), Name::new(label),
+        Node { min_width: px(50), min_height: px(50), padding: UiRect::all(px(7)),
+            border_radius: BorderRadius::all(px(13)), ..btn_node() },
+        BorderColor::all(BRASS), BackgroundColor(Color::NONE),
+        children![(Pickable::IGNORE, ImageNode { image: img, color: PAPER, ..default() },
+            Node { width: px(29), height: px(29), ..default() }, Ink(PAPER))])
+}
+fn tool_names(mut buttons: Query<(&Tip, &mut bevy::a11y::AccessibilityNode), Changed<Tip>>) {
+    for (tip, mut node) in &mut buttons { node.0.set_label(tip.0.as_str()); }
+}
+
 /// Layout of a themed button, for custom ones: `(Btn::default(), BtnSkin::default(), btn_node(), BorderColor::DEFAULT, children..)`.
-pub fn btn_node() -> Node { Node { padding: UiRect::axes(Val::Rem(0.8), Val::Rem(0.45)), column_gap: Val::Rem(0.4), align_items: AlignItems::Center, justify_content: JustifyContent::Center, border: UiRect::all(px(2)), border_radius: corners(0.8, 0.55), flex_shrink: 0.0, ..default() } }
+pub fn btn_node() -> Node { Node { min_height: px(48), min_width: px(0), padding: UiRect::axes(rem(0.55), rem(0.32)), column_gap: Val::Rem(0.4), align_items: AlignItems::Center, justify_content: JustifyContent::Center, border: UiRect::all(px(2)), border_radius: corners(0.8, 0.55), flex_shrink: 0.0, ..default() } }
 fn btn_base() -> impl Bundle { (Btn::default(), BtnSkin::default(), btn_node(), BorderColor::all(BRASS), BackgroundColor(Color::NONE)) }
 /// Four equal elliptical corners, radii in rem.
 pub fn corners(x: f32, y: f32) -> BorderRadius { let c = CornerRadius { x: Val::Rem(x), y: Val::Rem(y) }; BorderRadius { top_left: c, top_right: c, bottom_right: c, bottom_left: c } }
 /// Rounded card used for overlays (column layout). Dark in both eras: use light text.
-pub fn card(width_rem: f32) -> impl Bundle { (CardSkin::default(), Node { width: Val::Rem(width_rem), max_width: percent(94), max_height: percent(92), flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.7), padding: UiRect::all(Val::Rem(1.3)), border: UiRect::all(px(3)), border_radius: corners(1.5, 1.0), overflow: Overflow::scroll_y(), ..default() }, BorderColor::all(BRASS), BackgroundColor(CARD)) }
-/// Full-screen dimmed root that centres its child. Add your own marker component; despawn to close.
-pub fn overlay_root() -> impl Bundle { (Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() }, BackgroundColor(DIM), GlobalZIndex(50), super::focus::FocusScope) }
+/// Width is a rem preference; the padded shell caps both axes so short screens scroll instead of clipping.
+pub fn card(width_rem: f32) -> impl Bundle { (CardSkin::default(), Node { width: Val::Rem(width_rem), max_width: percent(100), max_height: percent(100), flex_direction: FlexDirection::Column, row_gap: px(10), padding: UiRect::all(px(15)), border: UiRect::all(px(3)), border_radius: corners(1.5, 1.0), overflow: Overflow::clip(), flex_shrink: 1.0, min_height: px(0), ..default() }, BorderColor::all(BRASS), BackgroundColor(CARD)) }
+/// Body that fills leftover card space and scrolls. Pair with a header that does not shrink.
+/// Use `flex_basis: 0` inside a card with a definite height so leftover space scrolls instead of clipping.
+pub fn card_body() -> Node { Node { flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.6), flex_grow: 1.0, flex_shrink: 1.0, flex_basis: px(0), min_height: px(0), overflow: Overflow { x: OverflowAxis::Clip, y: OverflowAxis::Scroll }, ..default() } }
+/// Content-sized body that still shrinks and scrolls when the card hits `max_height`.
+pub fn card_body_fit() -> Node { Node { flex_basis: Val::Auto, ..card_body() } }
+/// Full-screen dimmed root that centres its child inside the safe area. Add your own marker; despawn to close.
+pub fn overlay_root() -> impl Bundle { (Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() }, BackgroundColor(DIM), GlobalZIndex(50), super::focus::FocusScope, super::safe_area::SafePad { extra: 10.0 }) }
 
 /// The embedded font only has ASCII: swap typographic characters for ones that render. `text()` and every `Text` already go through this.
 pub fn clean(s: &str) -> String {
@@ -88,28 +109,56 @@ fn lift(c: Color) -> Color {
     o
 }
 
-/// Use the camera so captures and small desktop windows get the same treatment as phones.
-#[derive(Resource, Default, PartialEq)]
-pub struct Compact(pub bool);
+/// Breakpoints use the space available after insets, UI scale and the player's text size.
+/// A desktop browser can use the wide layout even though it accepts touch events.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Layout {
+    pub narrow: bool,
+    pub short: bool,
+    pub tight: bool,
+    pub compact: bool,
+}
 
-fn fit_ui(camera: Query<&Camera, With<crate::bridge::camera::MainCam>>, mut scale: ResMut<UiScale>, mut compact: ResMut<Compact>) {
+impl Layout {
+    fn for_size(size: Vec2, scale: f32, text_size: f32) -> Self {
+        let units = size / (scale * text_size);
+        let narrow = units.x < 27.0 || size.x < 510.0;
+        let short = units.y < 29.0 || size.y < 540.0;
+        Self { narrow, short, tight: units.x < 19.0, compact: narrow || short || units.x < 51.0 }
+    }
+}
+
+pub fn grid(columns: u16, gap: f32) -> Node {
+    Node {
+        display: Display::Grid,
+        grid_template_columns: RepeatedGridTrack::flex(columns, 1.0),
+        column_gap: px(gap), row_gap: px(gap),
+        flex_shrink: 0.0, min_width: px(0),
+        ..default()
+    }
+}
+
+fn fit_ui(camera: Query<&Camera, With<crate::bridge::camera::MainCam>>, area: Res<super::safe_area::SafeArea>,
+    mut scale: ResMut<UiScale>, mut layout: ResMut<Layout>, root: Res<RemSize>) {
     let Some(size) = camera.single().ok().and_then(Camera::logical_viewport_size) else { return };
-    if size.min_element() <= 0.0 { return; }
-    let factor = (size.y / 520.0).min(size.x / 900.0).clamp(0.5, 1.0);
+    let usable = size - vec2(area.left + area.right, area.top + area.bottom);
+    if usable.min_element() <= 0.0 { return; }
+    let factor = (size.x / 1280.0).min(size.y / 800.0).clamp(0.9, 1.2);
     if scale.0 != factor { scale.0 = factor; }
-    compact.set_if_neq(Compact(crate::platform::TOUCH || size.y < 600.0 || size.x < 1000.0));
+    layout.set_if_neq(Layout::for_size(usable, factor, root.0));
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, touch_targets.after(Flow::React));
-    app.init_resource::<Compact>().init_resource::<Look>().add_systems(PreUpdate, (look, fit_ui))
-        .add_systems(Update, (rem, thumbs, (cards, pop, buttons, inks, tips).chain().after(Flow::React)))
+    app.add_systems(Update, (tool_names, touch_targets).after(Flow::React));
+    app.init_resource::<Layout>().init_resource::<Look>().add_systems(PreUpdate, (look, (update_rem, fit_ui).chain().after(super::safe_area::refresh)))
+        .add_systems(Update, (thumbs, (cards, pop, buttons, inks, tips).chain().after(Flow::React)))
         .add_systems(PostUpdate, clean_all.before(bevy::ui::UiSystems::Prepare));
 }
+
 /// Keep the authored minimum for large tiles and restore it on a wider window.
 #[derive(Component)]
 struct OriginalMinimum(Val);
-fn touch_targets(compact: Res<Compact>, scale: Res<UiScale>, rem: Res<RemSize>,
+fn touch_targets(layout: Res<Layout>, scale: Res<UiScale>, rem: Res<RemSize>,
     mut buttons: Query<(Entity, &mut Node, Option<&OriginalMinimum>), With<Btn>>, mut commands: Commands) {
     let minimum = 44.0 / scale.0;
     for (e, mut n, original) in &mut buttons {
@@ -120,7 +169,7 @@ fn touch_targets(compact: Res<Compact>, scale: Res<UiScale>, rem: Res<RemSize>,
             Val::Rem(r) => r * rem.0,
             _ => continue,
         };
-        if compact.0 && height < minimum {
+        if (layout.compact || crate::platform::TOUCH) && height < minimum {
             if original.is_none() { commands.entity(e).try_insert(OriginalMinimum(authored)); }
             if n.min_height != px(minimum) { n.min_height = px(minimum); }
         } else if original.is_some() {
@@ -131,7 +180,7 @@ fn touch_targets(compact: Res<Compact>, scale: Res<UiScale>, rem: Res<RemSize>,
 }
 
 fn clean_all(mut q: Query<&mut Text, Changed<Text>>) { for mut t in &mut q { if !t.0.is_ascii() { t.0 = clean(&t.0); } } }
-fn rem(s: Res<Settings>, mut r: ResMut<RemSize>) { let v = 20.0 * s.text_scale.clamp(0.8, 2.0); if r.0 != v { r.0 = v; } }
+fn update_rem(s: Res<Settings>, mut r: ResMut<RemSize>) { let v = 20.0 * s.text_scale.clamp(0.8, 2.0); if r.0 != v { r.0 = v; } }
 fn look(s: Res<Settings>, session: Res<Session>, state: Res<State<AppState>>, mut l: ResMut<Look>) {
     l.set_if_neq(Look { era: if *state.get() == AppState::Playing { session.era } else { Era::Curator }, contrast: s.high_contrast, still: s.reduce_motion });
 }
@@ -227,11 +276,13 @@ pub fn place_tip(anchor: Rect, size: Vec2, window: Vec2) -> Vec2 {
     let y = if above >= EDGE { above } else { anchor.max.y + GAP };
     vec2(anchor.center().x - size.x / 2.0, y).clamp(Vec2::splat(EDGE), (window - size - EDGE).max(Vec2::splat(EDGE)))
 }
-fn tips(time: Res<Time<Real>>, l: Res<Look>, focus: Res<Focus>, vis: Res<FocusVisible>, q: Query<(Entity, &Tip, &Hovered, &ComputedNode, &UiGlobalTransform, &ComputedUiRenderTargetInfo, &InheritedVisibility)>,
+fn tips(mut clicks: MessageReader<Pressed>, time: Res<Time<Real>>, l: Res<Look>, focus: Res<Focus>, vis: Res<FocusVisible>, q: Query<(Entity, &Tip, &Hovered, &ComputedNode, &UiGlobalTransform, &ComputedUiRenderTargetInfo, &InheritedVisibility)>,
     mut open: Query<(Entity, &TipBox, &mut Node, &ComputedNode, &mut Visibility), Without<Tip>>, mut commands: Commands, mut wait: Local<(Option<Entity>, f32)>) {
     let target = q.iter().filter(|t| t.6.get() && !t.1.0.is_empty() && (t.2.0 || vis.0 && focus.0 == Some(t.0))).min_by(|a, b| (a.3.size.x * a.3.size.y).total_cmp(&(b.3.size.x * b.3.size.y)));
     let id = target.as_ref().map(|t| t.0);
     if wait.0 != id { *wait = (id, 0.0); }
+    // Once activated, don't obscure a newly opened chooser or the scenery.
+    if clicks.read().any(|p| Some(p.0) == id) { wait.1 = f32::NEG_INFINITY; }
     wait.1 += time.delta_secs();
     let mut live = false;
     for (e, of, mut n, c, mut v) in &mut open {
@@ -267,5 +318,19 @@ fn thumbs(l: Res<Look>, q: Query<(Entity, &Thumbed, &ComputedNode, &ScrollPositi
         let want = Node { display: if over { Display::Flex } else { Display::None }, top: px((inset + at * track * (1.0 - frac)).round()), height: px((track * frac).round()), ..node.clone() };
         if *node != want { *node = want; }
         bg.set_if_neq(BackgroundColor(if l.contrast { Color::WHITE } else { c.0 }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn breakpoints_respect_orientation_and_type() {
+        let landscape = Layout::for_size(vec2(756., 369.), 0.9, 20.);
+        let portrait = Layout::for_size(vec2(390., 760.), 0.9, 20.);
+        assert!(landscape.short && !landscape.narrow);
+        assert!(portrait.narrow && !portrait.short);
+        assert!(!Layout::for_size(vec2(1280., 720.), 0.9, 20.).compact);
+        assert!(Layout::for_size(vec2(844., 390.), 0.9, 40.).narrow);
     }
 }
