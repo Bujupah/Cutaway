@@ -1,10 +1,14 @@
 # Cutaway: architecture
 
-Asymmetric two-player co-op puzzle game in Bevy 0.20.1. One manor, two eras: the Curator (1924, warm) and the
+Asymmetric co-op puzzle game for two to four players in Bevy 0.20.1. One manor, two eras: the Curator (1924, warm) and the
 Archivist (1994, cool). Each sees only their own diorama; every lock in one era depends on information or an action in
 the other. Three chapters (Study, Clocktower, Observatory), 14 enigmas (5, 5 and 4), an intro and a victory cinematic.
 Design rules: no failure penalty (wrong = comedic sputter + instant reset), no soft-locks (nothing is consumed before it
 is installed for good), both players always have something to do, nothing relies on colour alone, max 3 flashes/second.
+
+That is the first case, The Tuesday Protocol. The other cases and modes in `sim/src/cases.rs` are locked designs, see
+[CASES.md](CASES.md). A room has as many seats as its case allows. Two seats start a game; people who share an era share
+its items and journal. `Applied` and `Fx` carry the seat that acted, so chat and pings can show a name.
 
 ## Data flow
 
@@ -20,6 +24,7 @@ serde snapshot on join. Frame order is `core::Flow`: Input -> Net -> Apply -> Re
 | Path | Purpose |
 |---|---|
 | sim/src/types.rs, lib.rs | vocabulary: Era, PropId, Action, Effect, Item, Sfx, Glyph, Panel; Game |
+| sim/src/cases.rs | catalogue of cases and modes, and which ones are open |
 | sim/src/wire.rs | messages, join codes and version check shared with the server |
 | server/ | online game server: rooms in memory over WebSocket; `/live` is the public dashboard; `/web` is the browser build |
 | packaging/web.py, packaging/pipeline.py | mobile web build, then the server that hosts it |
@@ -34,6 +39,8 @@ serde snapshot on join. Frame order is `core::Flow`: Input -> Net -> Apply -> Re
 | src/face.rs | rasterises text + glyphs into textures |
 | src/bridge/* | camera, input mapping, picking/highlights, pings |
 | src/ui/* | theme + widgets, focus nav, HUD, panels, journal, menus, subtitles |
+| src/ui/menu/{home,alive,cases,rooms}.rs | front page, its small life, case files, join code and waiting room |
+| src/ui/keyboard.rs | on-screen keyboard for touch; `SafeArea::keyboard` moves pages out of its way |
 | src/audio.rs | synthesised SFX, music, Barnaby's babble |
 | src/net.rs | Lightyear host/join |
 | src/intro.rs, victory.rs | cinematics |

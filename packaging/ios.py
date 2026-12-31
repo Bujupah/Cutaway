@@ -88,6 +88,24 @@ def signing_info(prepared):
     (prepared.parent / "SigningInfo.plist").write_bytes(plistlib.dumps(info))
 
 
+def signing_kit(prepared):
+    """Ship the device binary and only the inputs needed to sign it in Xcode."""
+    dest = OUT / f"Cutaway-{VERSION}-iOS-Xcode.zip"
+    project = Path("packaging/Cutaway.xcodeproj/project.pbxproj")
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write("packaging/ios-install.txt", "Cutaway/START HERE.txt")
+        z.write(project, "Cutaway/" + str(project))
+        info = prepared.parent / "SigningInfo.plist"
+        z.write(info, "Cutaway/" + str(info.relative_to(ROOT)))
+        for path in sorted(prepared.rglob("*")):
+            if not path.is_file() or path.name.startswith("."):
+                continue
+            # Xcode's resources phase looks for assets beside packaging/.
+            base = prepared if path.is_relative_to(prepared / "assets") else ROOT
+            z.write(path, "Cutaway/" + str(path.relative_to(base)))
+    print(dest)
+
+
 def package(sim):
     suffix = "Simulator-arm64.zip" if sim else "arm64-unsigned.ipa"
     dest = OUT / f"Cutaway-{VERSION}-iOS-{suffix}"
@@ -108,6 +126,8 @@ def package(sim):
             prepared.rename(stage / "previous.app")
         app.rename(prepared)
         signing_info(prepared)
+        if not sim:
+            signing_kit(prepared)
     print(dest)
 
 

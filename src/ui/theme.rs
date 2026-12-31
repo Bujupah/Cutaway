@@ -1,21 +1,42 @@
 //! Fonts, colours and widget builders shared by all UI. (Owner: theme agent; signatures below are stable.)
 //! Sizes: `text()` takes multiples of the root size, so everything follows Settings::text_scale through `RemSize`.
-//! Cards and buttons are skinned by era (`Look`): brass and enamel for 1924, moulded plastic for 1994, black and white
-//! for high contrast. Text and icons inside a themed button are recoloured by the button.
+//! Paper surfaces, ink outlines and golden selections match the illustrated menu.
+//! Cooler accents identify the Archivist's era. High contrast keeps solid surfaces.
 use super::focus::{Btn, Focus, FocusVisible, Pressed};
 use crate::{core::{AppState, Flow, Session}, settings::Settings, sim::Era};
 use bevy::{color::Mix, picking::hover::Hovered, prelude::*, ui::{ComputedUiRenderTargetInfo, IgnoreScroll}, ui_widgets::ScrollArea};
 
-pub const INK: Color = Color::srgb(0.07, 0.10, 0.12);
-pub const PAPER: Color = Color::srgb(0.96, 0.92, 0.82);
-pub const BRASS: Color = Color::srgb(0.89, 0.65, 0.21);
-/// For shapes. As text on a dark card use `TEAL_TEXT`.
-pub const TEAL: Color = Color::srgb(0.20, 0.55, 0.55);
-pub const TEAL_TEXT: Color = Color::srgb(0.45, 0.82, 0.80);
-/// Secondary text on dark cards (still above 4.5:1).
-pub const SOFT: Color = Color::srgb(0.75, 0.71, 0.62);
-pub const CARD: Color = Color::srgba(0.07, 0.10, 0.12, 0.94);
-pub const DIM: Color = Color::srgba(0.02, 0.03, 0.04, 0.78);
+pub const INK: Color = Color::srgb_u8(21, 63, 60);
+pub const PAPER: Color = Color::srgb_u8(255, 249, 233);
+pub const BRASS: Color = Color::srgb_u8(255, 202, 87);
+pub const SKY: Color = Color::srgb_u8(188, 231, 253);
+pub const TEAL: Color = Color::srgb_u8(16, 110, 108);
+pub const SOFT: Color = Color::srgb_u8(65, 94, 88);
+pub const CARD: Color = INK;
+pub const DIM: Color = Color::srgba(0.035, 0.145, 0.14, 0.55);
+
+#[derive(Resource)]
+struct Fonts { body: Handle<Font>, display: Handle<Font> }
+#[derive(Component)]
+pub(super) struct DisplayFace;
+
+fn load_fonts(mut commands: Commands, assets: Res<AssetServer>) {
+    commands.insert_resource(Fonts {
+        body: assets.load("fonts/nunito.ttf"),
+        display: assets.load("fonts/caprasimo.ttf"),
+    });
+}
+
+// Also cover editable fields and spans created outside the widget builders.
+fn typefaces(fonts: Res<Fonts>, mut q: Query<(&mut TextFont, Has<DisplayFace>), Added<TextFont>>) {
+    for (mut font, heading) in &mut q {
+        font.font = if heading { fonts.display.clone() } else { fonts.body.clone() }.into();
+    }
+}
+
+pub fn heading(s: impl Into<String>, size: f32, color: Color) -> impl Bundle {
+    (text(s, size, color), DisplayFace)
+}
 
 /// How the UI looks right now. Follows the viewed era and the accessibility settings.
 #[derive(Resource, Clone, Copy, PartialEq, Debug)] pub struct Look { pub era: Era, pub contrast: bool, /// reduce motion: snap instead of animating
@@ -26,15 +47,21 @@ impl Default for Look { fn default() -> Self { Self { era: Era::Curator, contras
 /// Era skin of a card. `None` follows `Look`.
 #[derive(Component, Clone, Copy, Debug, Default)] #[require(ScrollArea, Thumbed, BoxShadow, BackgroundGradient, BorderGradient)] pub struct CardSkin(pub Option<Era>);
 /// Skin and animation state of a themed button. `None` follows `Look`.
-#[derive(Component, Clone, Copy, Debug, Default)] #[require(UiTransform, BoxShadow, BackgroundGradient)] pub struct BtnSkin { pub era: Option<Era>, hover: f32, press: f32, on: f32, ring: f32, painted: bool }
-impl BtnSkin { pub fn era(e: Era) -> Self { Self { era: Some(e), ..default() } } }
+#[derive(Component, Clone, Copy, Debug, Default)] #[require(UiTransform, BoxShadow, BackgroundGradient)] pub struct BtnSkin { pub era: Option<Era>, fill: Option<Fill>, hover: f32, press: f32, on: f32, ring: f32, painted: bool }
+/// Explicit fills for primary actions and era-specific shortcuts.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Fill { Cream, Gold, Sky }
+impl BtnSkin {
+    pub fn era(e: Era) -> Self { Self { era: Some(e), ..default() } }
+    pub(super) fn filled(fill: Fill) -> Self { Self { fill: Some(fill), ..default() } }
+}
 /// Tooltip, shown on hover or keyboard focus. Flips and slides to stay inside the window.
 #[derive(Component, Clone, Debug)] #[require(Hovered)] pub struct Tip(pub String);
 /// Grow in from 94% when spawned (no-op with reduce motion).
 #[derive(Component, Clone, Copy, Debug, Default)] #[require(UiTransform)] pub struct PopIn(pub f32);
 /// Shows a slim scroll thumb while a `ScrollArea` overflows.
 #[derive(Component, Clone, Copy, Debug)] pub struct Thumbed(pub Color);
-impl Default for Thumbed { fn default() -> Self { Self(BRASS) } }
+impl Default for Thumbed { fn default() -> Self { Self(TEAL) } }
 #[derive(Component)] struct Thumb;
 #[derive(Component)] struct TipBox(Entity);
 
@@ -56,7 +83,7 @@ pub fn tool(img: Handle<Image>, label: impl Into<String>) -> impl Bundle {
     let label = label.into();
     (bevy::ui_widgets::Button, Btn::default(), BtnSkin::default(), Tip(label.clone()), Name::new(label),
         Node { min_width: px(50), min_height: px(50), padding: UiRect::all(px(7)),
-            border_radius: BorderRadius::all(px(13)), ..btn_node() },
+            border_radius: BorderRadius::MAX, ..btn_node() },
         BorderColor::all(BRASS), BackgroundColor(Color::NONE),
         children![(Pickable::IGNORE, ImageNode { image: img, color: PAPER, ..default() },
             Node { width: px(29), height: px(29), ..default() }, Ink(PAPER))])
@@ -66,13 +93,13 @@ fn tool_names(mut buttons: Query<(&Tip, &mut bevy::a11y::AccessibilityNode), Cha
 }
 
 /// Layout of a themed button, for custom ones: `(Btn::default(), BtnSkin::default(), btn_node(), BorderColor::DEFAULT, children..)`.
-pub fn btn_node() -> Node { Node { min_height: px(48), min_width: px(0), padding: UiRect::axes(rem(0.55), rem(0.32)), column_gap: Val::Rem(0.4), align_items: AlignItems::Center, justify_content: JustifyContent::Center, border: UiRect::all(px(2)), border_radius: corners(0.8, 0.55), flex_shrink: 0.0, ..default() } }
+pub fn btn_node() -> Node { Node { min_height: px(48), min_width: px(0), padding: UiRect::axes(rem(0.55), rem(0.32)), column_gap: Val::Rem(0.4), align_items: AlignItems::Center, justify_content: JustifyContent::Center, border: UiRect::all(px(2)), border_radius: BorderRadius::all(px(18)), flex_shrink: 0.0, ..default() } }
 fn btn_base() -> impl Bundle { (Btn::default(), BtnSkin::default(), btn_node(), BorderColor::all(BRASS), BackgroundColor(Color::NONE)) }
 /// Four equal elliptical corners, radii in rem.
 pub fn corners(x: f32, y: f32) -> BorderRadius { let c = CornerRadius { x: Val::Rem(x), y: Val::Rem(y) }; BorderRadius { top_left: c, top_right: c, bottom_right: c, bottom_left: c } }
-/// Rounded card used for overlays (column layout). Dark in both eras: use light text.
+/// Rounded card used for overlays (column layout). Use dark ink on paper.
 /// Width is a rem preference; the padded shell caps both axes so short screens scroll instead of clipping.
-pub fn card(width_rem: f32) -> impl Bundle { (CardSkin::default(), Node { width: Val::Rem(width_rem), max_width: percent(100), max_height: percent(100), flex_direction: FlexDirection::Column, row_gap: px(10), padding: UiRect::all(px(15)), border: UiRect::all(px(3)), border_radius: corners(1.5, 1.0), overflow: Overflow::clip(), flex_shrink: 1.0, min_height: px(0), ..default() }, BorderColor::all(BRASS), BackgroundColor(CARD)) }
+pub fn card(width_rem: f32) -> impl Bundle { (CardSkin::default(), Node { width: Val::Rem(width_rem), max_width: percent(100), max_height: percent(100), flex_direction: FlexDirection::Column, row_gap: px(10), padding: UiRect::all(px(15)), border: UiRect::all(px(3)), border_radius: BorderRadius::all(px(26)), overflow: Overflow::clip(), flex_shrink: 1.0, min_height: px(0), ..default() }, BorderColor::all(INK), BackgroundColor(PAPER)) }
 /// Body that fills leftover card space and scrolls. Pair with a header that does not shrink.
 /// Use `flex_basis: 0` inside a card with a definite height so leftover space scrolls instead of clipping.
 pub fn card_body() -> Node { Node { flex_direction: FlexDirection::Column, row_gap: Val::Rem(0.6), flex_grow: 1.0, flex_shrink: 1.0, flex_basis: px(0), min_height: px(0), overflow: Overflow { x: OverflowAxis::Clip, y: OverflowAxis::Scroll }, ..default() } }
@@ -96,8 +123,6 @@ pub fn clean(s: &str) -> String {
 pub fn hex(h: u32) -> Color { crate::palette::hex(h) }
 /// Top-to-bottom two-colour gradient.
 pub fn fade(top: Color, bottom: Color) -> Gradient { LinearGradient::to_bottom(vec![ColorStop::percent(top, 0.0), ColorStop::percent(bottom, 100.0)]).into() }
-/// Polished brass, for borders and plates.
-pub fn brass() -> Gradient { LinearGradient::new(2.5, vec![ColorStop::percent(hex(0xF8DD94), 0.0), ColorStop::percent(hex(0xC08A2C), 38.0), ColorStop::percent(hex(0xEFC460), 58.0), ColorStop::percent(hex(0x8A5C16), 100.0)]).into() }
 pub fn shadow(color: Color, y: f32, spread: f32, blur: f32) -> ShadowStyle { ShadowStyle { color, x_offset: px(0), y_offset: px(y), spread_radius: px(spread), blur_radius: px(blur) } }
 /// WCAG relative luminance.
 pub fn luminance(c: Color) -> f32 { let l = c.to_linear(); 0.2126 * l.red + 0.7152 * l.green + 0.0722 * l.blue }
@@ -149,6 +174,8 @@ fn fit_ui(camera: Query<&Camera, With<crate::bridge::camera::MainCam>>, area: Re
 }
 
 pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, load_fonts)
+        .add_systems(PostUpdate, typefaces.before(bevy::ui::UiSystems::Prepare));
     app.add_systems(Update, (tool_names, touch_targets).after(Flow::React));
     app.init_resource::<Layout>().init_resource::<Look>().add_systems(PreUpdate, (look, (update_rem, fit_ui).chain().after(super::safe_area::refresh)))
         .add_systems(Update, (thumbs, (cards, pop, buttons, inks, tips).chain().after(Flow::React)))
@@ -190,12 +217,13 @@ fn cards(l: Res<Look>, new: Query<Entity, Changed<CardSkin>>, mut q: Query<(Enti
     if !all && new.is_empty() { return; }
     for (e, skin, mut bg, mut fill, mut line, mut edge, mut sh) in &mut q {
         if !all && !new.contains(e) { continue; }
-        sh.0 = vec![shadow(Color::BLACK.with_alpha(0.45), 10.0, -4.0, 26.0)];
-        if l.contrast { bg.0 = Color::BLACK; fill.0.clear(); edge.0.clear(); *line = BorderColor::all(Color::WHITE); continue; }
-        match skin.0.unwrap_or(l.era) {
-            Era::Curator => { bg.0 = hex(0x221A16); fill.0 = vec![fade(hex(0x33271F), hex(0x1B1411))]; edge.0 = vec![brass()]; *line = BorderColor::all(BRASS); }
-            Era::Archivist => { bg.0 = hex(0x172024); fill.0 = vec![fade(hex(0x263136), hex(0x141B1F))]; edge.0 = vec![fade(hex(0xD8D3C4), hex(0x7F7B70))]; *line = BorderColor::all(hex(0xB5AF9E)); }
-        }
+        let bottom = if skin.0.unwrap_or(l.era) == Era::Curator { hex(0xFFF1CA) } else { hex(0xDDF4FF) };
+        let outline = if l.contrast { Color::BLACK } else { INK };
+        bg.0 = if l.contrast { Color::WHITE } else { PAPER };
+        fill.0 = if l.contrast { vec![] } else { vec![fade(hex(0xFFFEF7), bottom)] };
+        edge.0.clear();
+        *line = BorderColor::all(outline);
+        sh.0 = vec![shadow(outline, 5., 0., 0.), shadow(INK.with_alpha(0.30), 12., 0., 24.)];
     }
 }
 fn pop(time: Res<Time<Real>>, l: Res<Look>, mut q: Query<(Entity, &mut PopIn, &mut UiTransform)>, mut commands: Commands) {
@@ -214,8 +242,16 @@ fn paint(era: Era, contrast: bool, s: &BtnSkin, disabled: bool) -> Paint {
     let p = |top, bottom, edge, ink, under| Paint { top: hex(top), bottom: hex(bottom), edge: hex(edge), ink: hex(ink), under: hex(under) };
     let (rest, hover, on) = match (contrast, era) {
         (true, _) => (p(0, 0, 0xFFFFFF, 0xFFFFFF, 0), p(0x202020, 0x202020, 0xFFE14D, 0xFFE14D, 0), p(0xFFE14D, 0xFFE14D, 0xFFFFFF, 0, 0)),
-        (_, Era::Curator) => (p(0x34473F, 0x1F2D27, 0xC99A3C, 0xF6ECD2, 0x120D08), p(0x466055, 0x2A3D35, 0xF3CF73, 0xFFF8E4, 0x120D08), p(0xF7D883, 0xD9A23A, 0x7A5212, 0x20160A, 0x4A310A)),
-        (_, Era::Archivist) => (p(0xE9E5D8, 0xC9C4B4, 0x8E897B, 0x1C2326, 0x5D594F), p(0xFBF8EE, 0xDBD6C6, 0x6B675C, 0x10171A, 0x5D594F), p(0x1F6F69, 0x124B47, 0x8AF3DC, 0xECFFF9, 0x07211F)),
+        (false, _) => {
+            let paper = |top, bottom| p(top, bottom, 0x153F3C, 0x153F3C, 0x153F3C);
+            let default = if era == Era::Archivist { Fill::Sky } else { Fill::Cream };
+            let (rest, hover) = match s.fill.unwrap_or(default) {
+                Fill::Cream => (paper(0xFFFCF1, 0xFFF3CF), paper(0xFFFFFF, 0xFFF9E9)),
+                Fill::Gold => (paper(0xFFE395, 0xFFCA57), paper(0xFFEDB6, 0xFFDA76)),
+                Fill::Sky => (paper(0xF5FDFF, 0xBCE7FD), paper(0xFFFFFF, 0xDBF5FF)),
+            };
+            (rest, hover, paper(0xFFE395, 0xFFCA57))
+        }
     };
     let hot = mix(&rest, &hover, s.hover);
     let on = mix(&on, &Paint { top: on.top.mix(&Color::WHITE, 0.12), bottom: on.bottom.mix(&Color::WHITE, 0.12), ..on }, s.hover);
@@ -246,10 +282,12 @@ fn buttons(time: Res<Time<Real>>, l: Res<Look>, mouse: Res<ButtonInput<MouseButt
         *edge = BorderColor::all(p.edge);
         // The key sits on a solid lip and sinks into it when pressed or selected.
         let sink = if b.disabled { 1.0 } else { s.press.max(s.on * 0.6) };
-        let lip = 3.0 * (1.0 - sink);
+        let depth = if s.fill.is_some() { 4.0 } else { 3.0 };
+        let lip = depth * (1.0 - sink);
         sh.0 = vec![shadow(p.under, lip, 0.0, 0.0)];
         if s.ring > 0.0 { sh.0.push(shadow(Color::BLACK.with_alpha(0.85 * s.ring), 0.0, 7.0, 1.0)); }
-        tf.translation = Val2::new(px(0), px(if l.still { 0.0 } else { 3.0 * sink }));
+        let lift = if s.fill.is_some() { 3.0 * s.hover } else { 1.5 * s.hover };
+        tf.translation = Val2::new(px(0), px(if l.still { 0.0 } else { depth * sink - lift }));
         for c in children.iter_descendants(e) { if let Ok((t, i)) = inks.get_mut(c) { if let Some(mut t) = t { t.0 = p.ink; } if let Some(mut i) = i { i.color = p.ink; } } }
     }
 }
@@ -296,7 +334,7 @@ fn tips(mut clicks: MessageReader<Pressed>, time: Res<Time<Real>>, l: Res<Look>,
     }
     if live || wait.1 <= 0.35 { return; }
     let Some(t) = target else { return };
-    let (bg, edge) = if l.contrast { (Color::BLACK, Color::WHITE) } else { (hex(0x15110E), if l.era == Era::Curator { BRASS } else { hex(0xB5AF9E) }) };
+    let (bg, edge) = if l.contrast { (Color::BLACK, Color::WHITE) } else { (INK, BRASS) };
     commands.spawn((TipBox(t.0), Node { position_type: PositionType::Absolute, max_width: Val::Rem(18.0), padding: UiRect::axes(Val::Rem(0.6), Val::Rem(0.35)), border: UiRect::all(px(1)), border_radius: corners(0.5, 0.35), ..default() },
         BackgroundColor(bg), BorderColor::all(edge), GlobalZIndex(900), Visibility::Hidden, Pickable::IGNORE)).with_child((text(t.1.0.clone(), 0.8, PAPER), Pickable::IGNORE));
 }
@@ -317,7 +355,7 @@ fn thumbs(l: Res<Look>, q: Query<(Entity, &Thumbed, &ComputedNode, &ScrollPositi
         let at = (pos.y / ((all - view) * k).max(1.0)).clamp(0.0, 1.0);
         let want = Node { display: if over { Display::Flex } else { Display::None }, top: px((inset + at * track * (1.0 - frac)).round()), height: px((track * frac).round()), ..node.clone() };
         if *node != want { *node = want; }
-        bg.set_if_neq(BackgroundColor(if l.contrast { Color::WHITE } else { c.0 }));
+        bg.set_if_neq(BackgroundColor(if l.contrast { Color::BLACK } else { c.0 }));
     }
 }
 

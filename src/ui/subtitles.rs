@@ -16,8 +16,8 @@ const CPS: f32 = 15.0;
 const CAPTION_SECS: f32 = 1.8;
 /// A caption stays at least this long before a newer one may push it out.
 const CAPTION_MIN: f32 = 0.6;
-const TAG: Color = Color::srgb(1.0, 0.83, 0.48);
-const TEXT: Color = Color::srgb(0.98, 0.97, 0.94);
+const TAG: Color = theme::BRASS;
+const TEXT: Color = theme::PAPER;
 
 #[derive(Clone, Debug, PartialEq)] struct Page { tag: String, text: String, secs: f32 }
 #[derive(Resource, Default)] struct Speech { pages: VecDeque<Page>, shown: f32, captions: Vec<(String, f32)> }
@@ -49,7 +49,7 @@ fn setup(mut commands: Commands) {
 
 /// Gameplay effects become speech and captions. Sounds of the other era are inaudible, so they are not captioned either.
 fn forward(mut fx: MessageReader<Fx>, s: Res<Session>, state: Res<State<AppState>>, mut speak: MessageWriter<Speak>, mut cap: MessageWriter<Caption>) {
-    for Fx(e) in fx.read() {
+    for Fx(e, _) in fx.read() {
         match e {
             Effect::Say(t) => { speak.write(Speak { speaker: "BARNABY".into(), text: t.clone(), secs: 0.0 }); }
             Effect::Sfx { sfx, era } if *state.get() != AppState::Playing || era.is_none_or(|e| e == s.era) => if !sfx.caption().is_empty() { cap.write(Caption(sfx.caption().into())); },
@@ -110,8 +110,7 @@ fn draw(q: Res<Speech>, set: Res<Settings>, state: Res<State<AppState>>, ov: Res
         }
         else { n.display = if if panel { key.0.is_some() } else if sfx { !key.1.is_empty() } else { set.hold_subtitles } { Display::Flex } else { Display::None }; }
     }
-    // 0.9 keeps cream on black above 6:1 and the brass tag above 4.5:1 even over pure white.
-    let (bg, line) = if set.high_contrast { (Color::BLACK, Color::WHITE) } else { (Color::srgba(0.02, 0.03, 0.04, 0.9), Color::srgba(1.0, 0.83, 0.48, 0.35)) };
+    let (bg, line) = if set.high_contrast { (Color::BLACK, Color::WHITE) } else { (theme::INK.with_alpha(0.96), theme::BRASS.with_alpha(0.8)) };
     for (mut b, mut l) in &mut paint { b.0 = bg; *l = BorderColor::all(line); }
     for (mut t, tag, more) in &mut text {
         t.0 = if tag { key.0.as_ref().map(|p| p.tag.clone()).unwrap_or_default() } else if more && crate::platform::TOUCH { "Tap to continue".into() } else if more { format!("{} or click to continue", super::hud::key_name(key_for(Act::Confirm, &set.bindings))) } else { key.1.clone() };

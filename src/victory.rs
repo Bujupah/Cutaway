@@ -643,15 +643,15 @@ fn spawn_card(commands: &mut Commands, s: &Session, icons: &GlyphIcons) -> Entit
         n.padding = UiRect::all(px(14));
         n.overflow = Overflow::scroll_y();
     });
-    commands.spawn((theme::text("Shift complete", 1.27, theme::BRASS), TextLayout::justify(Justify::Center),
+    commands.spawn((theme::heading("Shift complete", 1.27, theme::INK), TextLayout::justify(Justify::Center),
         Node { align_self: AlignSelf::Center, flex_shrink: 0., ..default() }, ChildOf(card)));
     commands.spawn((Node { height: px(1), flex_shrink: 0., ..default() }, BackgroundColor(theme::BRASS.with_alpha(0.45)), ChildOf(card)));
     for (icon, label, value) in [(Glyph::Clock, "Time", time), (Glyph::Goose, "Honks", honks),
         (Glyph::Key, "Seed", g.seed.to_string()), (Glyph::Star, "Rating", "Adequate".into())] {
         let row = commands.spawn((Node { flex_shrink: 0., column_gap: px(7), align_items: AlignItems::Center, ..default() }, ChildOf(card))).id();
-        commands.spawn((theme::icon(icons.get(icon), 1.23, theme::BRASS), ChildOf(row)));
-        commands.spawn((theme::text(label, 0.84, theme::PAPER), Node { flex_grow: 1., flex_shrink: 0., ..default() }, ChildOf(row)));
-        commands.spawn((theme::text(value, 0.84, Color::WHITE), TextLayout::justify(Justify::Right), ChildOf(row)));
+        commands.spawn((theme::icon(icons.get(icon), 1.23, theme::TEAL), ChildOf(row)));
+        commands.spawn((theme::text(label, 0.84, theme::INK), Node { flex_grow: 1., flex_shrink: 0., ..default() }, ChildOf(row)));
+        commands.spawn((theme::text(value, 0.84, theme::TEAL), TextLayout::justify(Justify::Right), ChildOf(row)));
     }
     let mut menu = commands.spawn((EndBtn::Menu, theme::button("Main menu"), ChildOf(card)));
     menu.entry::<Btn>().and_modify(|mut b| b.on = true);
@@ -737,15 +737,15 @@ fn spawn_credits(commands: &mut Commands, icons: &GlyphIcons) -> Entity {
     let card = commands.spawn((theme::card(27.0), ChildOf(root))).id();
     commands.entity(card).entry::<Node>().and_modify(|mut n| n.height = percent(100));
     let mid = || (TextLayout::justify(Justify::Center), Node { align_self: AlignSelf::Center, max_width: percent(100), flex_shrink: 0.0, ..default() });
-    commands.spawn((theme::text("CUTAWAY", 2.4, theme::BRASS), mid(), ChildOf(card)));
+    commands.spawn((theme::heading("Cutaway", 2.4, theme::INK), mid(), ChildOf(card)));
     let list = commands.spawn((Scroller::default(), ScrollPosition::default(), Node { width: percent(100), row_gap: Val::Rem(0.15), align_items: AlignItems::Center, ..theme::card_body() }, ChildOf(card))).id();
     for l in credit_lines() {
         match l {
             Line::Head(t) => {
-                if t == "Goose" { commands.spawn((theme::icon(icons.get(Glyph::Goose), 3.0, theme::PAPER), ChildOf(list))).entry::<Node>().and_modify(|mut n| { n.align_self = AlignSelf::Center; n.flex_shrink = 0.0; }); }
-                commands.spawn((theme::text(t, 1.15, theme::BRASS), mid(), ChildOf(list)));
+                if t == "Goose" { commands.spawn((theme::icon(icons.get(Glyph::Goose), 3.0, theme::INK), ChildOf(list))).entry::<Node>().and_modify(|mut n| { n.align_self = AlignSelf::Center; n.flex_shrink = 0.0; }); }
+                commands.spawn((theme::heading(t, 1.15, theme::TEAL), mid(), ChildOf(list)));
             }
-            Line::Body(t) => { commands.spawn((theme::text(t, 0.85, theme::PAPER), mid(), ChildOf(list))); }
+            Line::Body(t) => { commands.spawn((theme::text(t, 0.85, theme::INK), mid(), ChildOf(list))); }
             Line::Gap => { commands.spawn((Node { height: Val::Rem(0.8), flex_shrink: 0.0, ..default() }, ChildOf(list))); }
         }
     }

@@ -57,7 +57,7 @@ pub fn plugin(app: &mut App) {
 fn setup(mut commands: Commands) {
     commands.spawn((MainCam, IsDefaultUiCamera, Camera3d::default(), Projection::from(OrthographicProjection { scaling_mode: ScalingMode::FixedVertical { viewport_height: 13.0 }, near: 15.0, far: 110.0, ..OrthographicProjection::default_3d() }), Transform::default()));
     commands.spawn((Curtain, Node { position_type: PositionType::Absolute, width: percent(104), height: percent(100), left: percent(-120), align_items: AlignItems::Center, justify_content: JustifyContent::Center, border: UiRect::horizontal(Val::Rem(0.8)), display: Display::None, ..default() }, BackgroundColor(theme::INK), BorderColor::all(theme::BRASS), GlobalZIndex(40), Pickable::IGNORE,
-        children![(CurtainYear, theme::text("", 6.0, theme::PAPER), Pickable::IGNORE)]));
+        children![(CurtainYear, theme::heading("", 6.0, theme::PAPER), Pickable::IGNORE)]));
 }
 
 /// Solo: Tab / bumpers / HUD flip the era behind a quick curtain.

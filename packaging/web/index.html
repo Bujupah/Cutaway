@@ -9,7 +9,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="theme-color" content="#10183b" />
+    <meta name="theme-color" content="#92d5fe" />
     <title>Cutaway</title>
     <style>
       html, body {
@@ -17,9 +17,10 @@
         width: 100%;
         height: 100%;
         overflow: hidden;
-        background: #10183b;
-        color: #f3e6c4;
-        font-family: Georgia, "Times New Roman", serif;
+        background: #92d5fe;
+        color: #163c3a;
+        font-family: ui-rounded, "Nunito", "Trebuchet MS", sans-serif;
+        font-weight: 700;
         touch-action: none;
         -webkit-user-select: none;
         user-select: none;
@@ -46,16 +47,48 @@
         justify-content: center;
         gap: 0.6rem;
         pointer-events: none;
-        letter-spacing: 0.04em;
+        text-align: center;
+        background: linear-gradient(#7cc8fb, #d9f1ff 62%, #b9df9c 62%, #8cc56f);
       }
-      #boot small { opacity: 0.75; font-size: 0.95rem; }
+      #boot b, #turn b { font: 900 2.4rem Georgia, serif; }
+      #boot small, #turn small { font-size: 1rem; }
+      /* Phones and tablets held upright: the game is laid out for landscape. */
+      #turn {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 2;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 1rem;
+        padding: 2rem;
+        text-align: center;
+        background: #fff9e9;
+      }
+      #turn i {
+        width: 3.6rem;
+        height: 6.4rem;
+        border: 0.3rem solid #163c3a;
+        border-radius: 0.8rem;
+        background: #ffca57;
+        animation: turn 2.4s ease-in-out infinite;
+      }
+      @keyframes turn { 0%, 25% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
+      @media (prefers-reduced-motion: reduce) { #turn i { animation: none; transform: rotate(-90deg); } }
+      @media (orientation: portrait) and (pointer: coarse) { #turn { display: flex; } }
       .gone { display: none !important; }
     </style>
   </head>
   <body>
     <div id="boot">
-      <div>Cutaway</div>
-      <small>Two Eras. One Brain Cell. Play in landscape.</small>
+      <b>Cutaway</b>
+      <small>Two Eras. One Brain Cell. Winding up the goose...</small>
+    </div>
+    <div id="turn" role="status">
+      <i></i>
+      <b>Turn your phone</b>
+      <small>The manor is wider than it is tall.</small>
     </div>
     <canvas id="cutaway"></canvas>
     <div id="safe-probe"></div>
@@ -67,6 +100,13 @@
         return [parseFloat(s.paddingLeft) || 0, parseFloat(s.paddingTop) || 0, parseFloat(s.paddingRight) || 0, parseFloat(s.paddingBottom) || 0];
       };
     </script>
+    <script>
+      // Android browsers can hold landscape while fullscreen. Others ignore this and get the message above.
+      document.addEventListener("fullscreenchange", function () {
+        var o = screen.orientation;
+        if (document.fullscreenElement && o && o.lock) o.lock("landscape").catch(function () {});
+      });
+    </script>
     <script type="module">
       import init from "./cutaway.js";
       const boot = document.getElementById("boot");
@@ -75,7 +115,7 @@
         boot.classList.add("gone");
       } catch (error) {
         if (!String(error?.message ?? error).startsWith("Using exceptions for control flow")) {
-          boot.innerHTML = "<div>Cutaway could not start.</div><small>WebGL is required. Try another browser, or rotate the phone.</small>";
+          boot.innerHTML = "<b>Cutaway could not start.</b><small>WebGL is required. Try another browser, or rotate the phone.</small>";
           throw error;
         }
         boot.classList.add("gone");

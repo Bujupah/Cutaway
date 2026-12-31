@@ -26,6 +26,13 @@ pub struct Tools {
     pub replies: Handle<Image>,
     pub music: Handle<Image>,
     pub voice: Handle<Image>,
+    pub lock: Handle<Image>,
+    pub people: Handle<Image>,
+    pub back: Handle<Image>,
+    pub copy: Handle<Image>,
+    pub shift: Handle<Image>,
+    pub erase: Handle<Image>,
+    pub hide: Handle<Image>,
 }
 impl GlyphIcons { pub fn get(&self, g: Glyph) -> Handle<Image> { self.0.get(&g).cloned().unwrap_or_default() } }
 
@@ -49,6 +56,15 @@ fn make_icons(mut icons: ResMut<GlyphIcons>, mut images: ResMut<Assets<Image>>) 
     icons.1.voice = render_tool(Art::new().pen(0.29, "0,.59 0,.13")
         .curve(0.105, "-.62,.1 -.48,-.28 0,-.5 .48,-.28 .62,.1")
         .pen(0.1, "0,-.5 0,-.87;-.31,-.87 .31,-.87"));
+    icons.1.lock = render_tool(Art::new().place(0., 0., 180., 1.).curve(0.12, "-.4,0 -.42,-.42 0,-.8 .42,-.42 .4,0")
+        .poly("-.68,-.12,.16 .68,-.12,.16 .68,.85,.2 -.68,.85,.2").cut().disc(0., 0.27, 0.14).pen(0.075, "0,.3 0,.56"));
+    icons.1.people = render_tool(Art::new().place(0., 0., 180., 1.).disc(-0.36, -0.36, 0.31).disc(0.45, -0.27, 0.25)
+        .poly("-.95,.72 -.9,.3,.3 -.6,.08,.2 -.12,.08,.2 .18,.3,.3 .23,.72").poly(".42,.72 .38,.28 .3,.1 .62,.1,.2 .92,.34,.25 .97,.72"));
+    icons.1.back = render_tool(Art::new().pen(0.13, ".78,0 -.76,0;-.12,-.66 -.78,0 -.12,.66"));
+    icons.1.copy = render_tool(Art::new().pen(0.1, "-.3,-.3,.15 .8,-.3,.15 .8,.8,.15 -.3,.8,.15 z;-.56,.3 -.8,.3,.15 -.8,-.8,.15 .3,-.8,.15 .3,-.56"));
+    icons.1.shift = render_tool(Art::new().place(0., 0., 180., 1.).pen(0.1, "0,-.8 .82,.06 .38,.06 .38,.72 -.38,.72 -.38,.06 -.82,.06 z"));
+    icons.1.erase = render_tool(Art::new().pen(0.1, "-.92,0 -.36,-.58 .9,-.58,.1 .9,.58,.1 -.36,.58 z;-.02,-.22 .42,.22;.42,-.22 -.02,.22"));
+    icons.1.hide = render_tool(Art::new().place(0., 0., 180., 1.).pen(0.1, "-.85,-.75,.12 .85,-.75,.12 .85,.2,.12 -.85,.2,.12 z;-.4,-.28 .4,-.28;-.3,.55 0,.85 .3,.55"));
     for g in Glyph::ALL { icons.0.insert(g, images.add(render(&Face::glyph(g, 0xFFFFFF, None), 128, 128))); }
 }
 /// Rasterise a face into an sRGB RGBA image of w x h pixels.

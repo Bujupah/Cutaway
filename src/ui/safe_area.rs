@@ -11,10 +11,12 @@ pub struct SafeArea {
     pub top: f32,
     pub right: f32,
     pub bottom: f32,
+    /// Height of the game's own keyboard while it is open, bottom inset included. Pages move out of its way.
+    pub keyboard: f32,
 }
 
 impl SafeArea {
-    pub fn keyboard_open(self) -> bool { self.bottom > 90.0 }
+    pub fn keyboard_open(self) -> bool { self.keyboard > 0.0 }
 
     pub fn any(self) -> bool {
         self.left > 0.5 || self.top > 0.5 || self.right > 0.5 || self.bottom > 0.5
@@ -26,7 +28,7 @@ impl SafeArea {
             left: px(self.left / s + extra),
             right: px(self.right / s + extra),
             top: px(self.top / s + extra),
-            bottom: px(self.bottom / s + extra),
+            bottom: px(self.bottom.max(self.keyboard) / s + extra),
         }
     }
 }
@@ -44,7 +46,7 @@ pub fn plugin(app: &mut App) {
 }
 
 pub(super) fn refresh(
-    shot: Option<Res<crate::shot::Shot>>,
+    #[cfg(not(target_os = "android"))] shot: Option<Res<crate::shot::Shot>>,
     mut area: ResMut<SafeArea>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut last_size: Local<Vec2>,
@@ -53,13 +55,17 @@ pub(super) fn refresh(
     #[cfg(target_os = "ios")] _main_thread: bevy::ecs::system::NonSendMarker,
 ) {
     let size = windows.single().map(|w| Vec2::new(w.width(), w.height())).unwrap_or(Vec2::ZERO);
+    #[cfg(target_os = "android")]
+    let next = crate::android_bridge::insets(windows.single().map_or(1., Window::scale_factor));
+    #[cfg(not(target_os = "android"))]
     let next = shot.map_or_else(read, |s| s.safe);
     let rotated = last_size.x > 0.0 && size.x > 0.0 && ((size.x - last_size.y).abs() < 1.0 && (size.y - last_size.x).abs() < 1.0);
     // Rotation can report an empty rectangle for a frame. Keep the last good insets.
     let chosen = if !next.any() && held.any() && (rotated || size == Vec2::ZERO) { *held } else { next };
     if chosen.any() { *held = chosen; }
     if size.x > 0.0 { *last_size = size; }
-    area.set_if_neq(chosen);
+    let keyboard = area.keyboard;
+    area.set_if_neq(SafeArea { keyboard, ..chosen });
 }
 
 fn apply_pad(area: Res<SafeArea>, scale: Res<UiScale>, mut q: Query<(&SafePad, &mut Node)>) {
@@ -72,6 +78,7 @@ fn apply_pad(area: Res<SafeArea>, scale: Res<UiScale>, mut q: Query<(&SafePad, &
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn read() -> SafeArea {
     #[cfg(target_os = "ios")]
     { ios() }
@@ -88,7 +95,7 @@ fn ios() -> SafeArea {
     }
     let mut v = [0.0f32; 4];
     unsafe { cutaway_safe_area(&mut v[0], &mut v[1], &mut v[2], &mut v[3]); }
-    SafeArea { left: v[0], top: v[1], right: v[2], bottom: v[3] }
+    SafeArea { left: v[0], top: v[1], right: v[2], bottom: v[3], ..default() }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -99,7 +106,7 @@ fn web() -> SafeArea {
     let Ok(result) = func.call0(&window) else { return SafeArea::default() };
     let arr = js_sys::Array::from(&result);
     let n = |i: u32| arr.get(i).as_f64().unwrap_or(0.0) as f32;
-    SafeArea { left: n(0), top: n(1), right: n(2), bottom: n(3) }
+    SafeArea { left: n(0), top: n(1), right: n(2), bottom: n(3), ..default() }
 }
 
 #[cfg(test)]
@@ -107,9 +114,11 @@ mod tests {
     use super::*;
     #[test]
     fn padding_undoes_ui_scale() {
-        let area = SafeArea { left: 44.0, top: 0.0, right: 44.0, bottom: 21.0 };
+        let area = SafeArea { left: 44.0, top: 0.0, right: 44.0, bottom: 21.0, ..default() };
         let pad = area.padding(2.0, 8.0);
         assert_eq!(pad.left, px(30.0));
         assert_eq!(pad.bottom, px(18.5));
+        // The keyboard already covers the home indicator.
+        assert_eq!(SafeArea { keyboard: 200.0, ..area }.padding(2.0, 8.0).bottom, px(108.0));
     }
 }
