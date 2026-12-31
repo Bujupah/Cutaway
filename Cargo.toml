@@ -2,7 +2,7 @@
 name = "Cutaway"
 version = "0.1.0"
 edition = "2024"
-description = "Cutaway: a two-player, two-era co-op puzzle game"
+description = "Cutaway: a two-era co-op puzzle game"
 
 [lib]
 name = "cutaway_android"
@@ -75,6 +75,8 @@ jni = "0.21.1"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android", target_arch = "wasm32")))'.dependencies]
+# The "copy the code" button. This does not build for phones; browsers have their own.
+bevy = { version = "0.20.1", features = ["system_clipboard"] }
 rustls = { version = "0.23", default-features = false, features = [
     "aws_lc_rs",
 ] }

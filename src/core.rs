@@ -1,5 +1,5 @@
 //! Glue between the pure simulation and Bevy: session, app states, and the intent -> stamped -> effects pipeline.
-use crate::sim::{Action, Chapter, Effect, Era, Game, PropId, Stamped};
+use crate::sim::{Action, Chapter, Effect, Era, Game, PropId, Stamped, wire::Mate};
 use bevy::prelude::*;
 
 #[derive(States, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -16,14 +16,24 @@ pub struct Session {
     pub mode: Mode,
     /// Era this player controls and sees. In Solo, Tab flips it (`SwapEra` message).
     pub era: Era,
-    /// Online: is the other player connected?
+    /// Online: is anybody at work in the other era?
     pub partner: bool,
     /// Skip the intro (continue / join in progress).
     pub live: bool,
     /// Online with a join code: this player opened the room, so the game is saved here.
     pub owner: bool,
+    /// Online with a join code: everyone with a seat, and which of them is this player.
+    pub crew: Vec<Mate>,
+    pub slot: Option<u8>,
 }
-impl Default for Session { fn default() -> Self { Self { game: Game::new(1), mode: Mode::Solo, era: Era::Curator, partner: false, live: false, owner: false } } }
+impl Default for Session { fn default() -> Self { Self { game: Game::new(1), mode: Mode::Solo, era: Era::Curator, partner: false, live: false, owner: false, crew: vec![], slot: None } } }
+impl Session {
+    /// Did this player do that? Two colleagues can share an era, so the seat decides where there is one.
+    pub fn mine(&self, era: Era, by: Option<u8>) -> bool { if by.is_some() && self.slot.is_some() { by == self.slot } else { era == self.era } }
+    pub fn name(&self, by: Option<u8>) -> Option<&str> { self.crew.iter().find(|m| Some(m.slot) == by).map(|m| m.name.as_str()) }
+    /// Everybody in the room but this player.
+    pub fn others(&self) -> impl Iterator<Item = &Mate> { self.crew.iter().filter(|m| Some(m.slot) != self.slot) }
+}
 
 /// What covers the diorama. The resource is the top of [`OverlayStack`]. While not `None`, world clicks and camera keys are ignored.
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
@@ -81,10 +91,10 @@ impl OverlayStack {
 
 /// The local player (or in Solo, either era) wants to do something. The only way UI/world code changes the game.
 #[derive(Message, Clone, Debug)] pub struct Intent { pub era: Era, pub action: Action }
-/// An authoritative action to apply. Produced by core (Solo/Host) or by net (Join).
-#[derive(Message, Clone, Debug)] pub struct Authoritative(pub Stamped);
-/// One effect of an applied action. Consumed by audio, HUD, pings...
-#[derive(Message, Clone, Debug)] pub struct Fx(pub Effect);
+/// An authoritative action to apply, and the seat of whoever did it if the server said so. Produced by core (Solo/Host) or by net (Join).
+#[derive(Message, Clone, Debug)] pub struct Authoritative(pub Stamped, pub Option<u8>);
+/// One effect of an applied action and the seat behind it. Consumed by audio, HUD, pings...
+#[derive(Message, Clone, Debug)] pub struct Fx(pub Effect, pub Option<u8>);
 /// Solo only: flip the viewed era.
 #[derive(Message, Clone, Copy, Debug)] pub struct SwapEra;
 /// Start a game (menu -> intro -> playing). Net sends this on Join once the snapshot arrives.
@@ -108,7 +118,8 @@ pub fn plugin(app: &mut App) {
 
 fn start_game(mut ev: MessageReader<StartGame>, mut s: ResMut<Session>, mut clock: ResMut<HostClock>, mut next: ResMut<NextState<AppState>>, mut ov: ResMut<Overlay>, mut stack: ResMut<OverlayStack>, mut reset: MessageWriter<GameReset>) {
     for e in ev.read() {
-        *s = Session { game: e.game.clone(), mode: e.mode, era: e.era, partner: s.partner, live: e.skip_intro, owner: s.owner && e.mode == Mode::Join };
+        *s = Session { game: e.game.clone(), mode: e.mode, era: e.era, partner: s.partner, live: e.skip_intro, owner: s.owner && e.mode == Mode::Join,
+            crew: if e.mode == Mode::Join { std::mem::take(&mut s.crew) } else { vec![] }, slot: s.slot.filter(|_| e.mode == Mode::Join) };
         clock.ms = e.game.now as f64;
         stack.clear(&mut ov);
         next.set(if e.game.chapter == Chapter::Victory { AppState::Victory } else if e.skip_intro { AppState::Playing } else { AppState::Intro });
@@ -121,13 +132,13 @@ fn host_stamp(time: Res<Time>, s: Res<Session>, state: Res<State<AppState>>, mut
     if s.mode == Mode::Join || *state.get() == AppState::Menu { intents.clear(); return; }
     clock.ms += time.delta_secs_f64() * 1000.0;
     let t = clock.ms as u64 + 1;
-    for i in intents.read() { out.write(Authoritative(Stamped { t, era: i.era, action: i.action.clone() })); }
+    for i in intents.read() { out.write(Authoritative(Stamped { t, era: i.era, action: i.action.clone() }, None)); }
     clock.tick += time.delta_secs();
-    if clock.tick > 0.2 { clock.tick = 0.0; out.write(Authoritative(Stamped { t, era: Era::Curator, action: Action::Tick })); }
+    if clock.tick > 0.2 { clock.tick = 0.0; out.write(Authoritative(Stamped { t, era: Era::Curator, action: Action::Tick }, None)); }
 }
 
 fn apply(mut s: ResMut<Session>, mut ev: MessageReader<Authoritative>, mut fx: MessageWriter<Fx>) {
-    for a in ev.read() { for e in s.game.apply(&a.0) { fx.write(Fx(e)); } }
+    for a in ev.read() { for e in s.game.apply(&a.0) { fx.write(Fx(e, a.1)); } }
 }
 
 #[cfg(test)]

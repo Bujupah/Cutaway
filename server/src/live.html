@@ -203,10 +203,10 @@
     function roomCard(r) {
       return `<article class="room">
         <div class="room-top">
-          <h3>Manor ${esc(r.id)}</h3>
+          <h3>${esc(r.case)} · ${esc(r.id)}</h3>
           <span class="pill ${esc(r.status)}">${esc(r.status)}</span>
         </div>
-        <div class="seats">${seat(r.seats[0], "a")}${seat(r.seats[1], "b")}</div>
+        <div class="seats">${r.seats.map((s, i) => seat(s, (r.began ? s.year === "1994" : i % 2) ? "b" : "a")).join("")}</div>
         <div class="facts">
           <span>Chapter <strong>${esc(r.chapter)}</strong></span>
           <span>Clock <strong>${fmtClock(r.clockMs)}</strong></span>

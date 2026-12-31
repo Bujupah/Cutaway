@@ -412,6 +412,7 @@ mod tests {
         for k in ["study", "tower", "obs"] {
             old[k].as_object_mut().unwrap().remove("seal");
         }
+        for k in ["case", "mode"] { old.as_object_mut().unwrap().remove(k); }
         assert_eq!(serde_json::from_value::<Game>(old).unwrap(), Game::new(17));
 
         let mut sums = std::collections::HashSet::new();

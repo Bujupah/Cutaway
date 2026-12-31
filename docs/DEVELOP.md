@@ -21,6 +21,7 @@ Use `cargo run --release` for an optimized game.
 
 ## Tests and tools
 
+- `docs/CASES.md` describes every map and mode, including the locked ones.
 - `docs/ARCHITECTURE.md` explains the code. The rules of the game live in `sim/` and do not depend on Bevy.
 - `server/` is the online game server, see its README. `CUTAWAY_SERVER=ws://...` points the game at another one.
   Open `http://127.0.0.1:5925/live` while it is running to watch rooms, players and games in real time.
@@ -34,12 +35,17 @@ Use `cargo run --release` for an optimized game.
 - `cargo run -- --shot out.png [--chapter ...] [--era a|b] [--steps N]` saves a screenshot without opening a window.
   Use `--ui settings --size 844x390 --safe 44,0,44,21` to preview a landscape phone with left, top, right and bottom insets.
   Add `--text-scale 1.5` to check enlarged text. For menu previews use `--ui menu` and set `CUTAWAY_PAGE` to
-  `local`, `online`, `name` or `lobby` in debug builds. Set `CUTAWAY_LOBBY=1` for a sample room.
+  `cases`, `brief`, `locked`, `online`, `join`, `name` or `lobby` in debug builds. Set `CUTAWAY_LOBBY=1` for a sample room.
 - For input checks in debug builds, use `cargo run -- --shot chat.png --review chat --size 844x390 --safe 44,0,44,21`.
   Use `--review replies` to leave the chooser open, or `--ui menu --review settings` to try the settings controls.
   With `VICTORY_AT=60` and `--ui victory`, the `victory`, `scenery` and `finish` review routes test the
   eye toggle and return to the menu. For name checks use `--ui menu --profile-test` with the review routes
   `first`, `register`, `restart`, `edit` and `edited`, in order, starting with an empty test profile.
+- `cargo run -- --shot out/x.png --panels --chapter study --size 844x390 --safe 44,0,44,21` photographs every close-up of a
+  chapter into `out/` and prints which ones scroll, distort an icon or overflow. Run it after touching `src/ui/panel.rs` or
+  a puzzle's text; `--chapter tower` and `--chapter obs` do the others.
+- `CUTAWAY_KEYS=1` opens the on-screen keyboard for the mouse too, in debug builds. `--ui menu --review keys` types a join
+  code on it, and `--ui menu --review goose` bothers the goose.
 - `tools/blender/*.py` regenerate the models in `assets/models`. `credits.txt` lists where everything comes from.
 
 ## Desktop releases
@@ -98,8 +104,8 @@ python3 packaging/android.py
 
 The script writes a debug-signed APK to `releases/` for ARM64 phones running
 Android 9 or newer. It uses the local Android debug key for updates. Open the APK
-on your phone to install, then play in landscape. Tap a text field to open the
-Android keyboard. Confirm the edit, then use the game's Continue or Send button.
+on your phone to install, then play in landscape. Text fields open the game's own
+keyboard (`src/ui/keyboard.rs`) on Android, iOS and touch browsers. The system keyboard is never used.
 
 ## iOS
 

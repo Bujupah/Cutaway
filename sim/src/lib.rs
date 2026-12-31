@@ -1,6 +1,7 @@
 //! Authoritative puzzle state. `Game::apply` is the single entry point; it is deterministic.
 mod blueprint;
 use blueprint::Seal;
+pub mod cases;
 pub mod rng;
 pub mod study;
 pub mod clocktower;
@@ -8,6 +9,7 @@ pub mod observatory;
 pub mod types;
 pub mod wire;
 pub use types::*;
+pub use cases::{CASES, CaseId, MODES, PlayMode};
 use serde::{Deserialize, Serialize};
 
 /// Context handed to chapter code while applying one action.
@@ -36,6 +38,9 @@ impl Ctx<'_> {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Game {
+    /// Missing in saves from before there was a choice.
+    #[serde(default)] pub case: CaseId,
+    #[serde(default)] pub mode: PlayMode,
     pub seed: u64,
     pub now: u64,
     pub chapter: Chapter,
@@ -56,10 +61,13 @@ pub const STAMPS: [Option<Glyph>; 15] = { use Glyph::*; [None, Some(Circle), Som
 
 impl Game {
     pub fn new(seed: u64) -> Self {
-        Self { seed, now: 0, chapter: Chapter::Study, relaxed: false, sync_secs: 6,
+        Self { case: CaseId::default(), mode: PlayMode::default(), seed, now: 0, chapter: Chapter::Study, relaxed: false, sync_secs: 6,
             study: study::Study::new(seed ^ 1), tower: clocktower::Clocktower::new(seed ^ 2), obs: observatory::Observatory::new(seed ^ 3),
             inv: default_pair(), journal: default_pair(), stamps: [0; 8], goose_honks: 0, started: 0, finished: None }
     }
+
+    /// Whether this case and mode have left the drawing board.
+    pub fn unlocked(&self) -> bool { self.case.case().open && self.mode.info().open }
 
     /// Apply one action. Never panics on nonsense input: unknown or out-of-place actions are ignored.
     pub fn apply(&mut self, s: &Stamped) -> Vec<Effect> {

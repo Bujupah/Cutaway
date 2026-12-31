@@ -29,7 +29,7 @@ use std::time::Duration;
 
 pub const DEFAULT_PORT: u16 = 5924;
 /// Bump whenever `Action`, `Game` or the messages below change shape.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const PROTOCOL_ID: u64 = 0x4355_5441_5741_5931; // "CUTAWAY1". Constant on purpose: version mismatches get a polite answer instead of silence.
 const KEY: [u8; 32] = *b"Cutaway: two eras one brain cell";
 /// A silent peer is dropped after this long. Also covers slow loading frames.
@@ -306,7 +306,7 @@ fn join_step(j: &mut Join, dt: f32, status: &mut NetStatus, s: &mut Session, lin
                 s.partner = true;
                 *status = NetStatus::Connected;
             }
-            ToGuest::Applied(a) => if j.synced { out.write(Authoritative(a)); wrote = true; },
+            ToGuest::Applied(a) => if j.synced { out.write(Authoritative(a, None)); wrote = true; },
             ToGuest::Check(hash) => if j.synced && !j.resyncing && hash != fingerprint(&s.game) { warn!("Our game diverged from the host's; asking for a fresh copy."); j.resyncing = true; tx.send::<Wire>(ToHost::Resync); },
         }
     }

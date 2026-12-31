@@ -1,14 +1,16 @@
 //! In-game HUD: era badge, chapter gears, inventory, toasts, banners, control hints, chat. (Owner: hud agent.)
 use super::{focus::{Btn, Focus, Pressed}, theme::{self, BRASS, CARD, INK, PAPER}};
-use crate::{bridge::{camera::{CamRig, View}, input::{Act, Controls, key_for}}, core::*, face::GlyphIcons, net::NetStatus, palette::hex, settings::Settings, sim::*};
+use crate::{bridge::{camera::{CamRig, View}, input::{Act, Controls, key_for}}, core::*, face::GlyphIcons, net::NetStatus, palette::hex, settings::Settings, sim::{*, wire::Mate}};
 use bevy::{input_focus::{FocusCause, InputFocus, tab_navigation::TabIndex}, picking::hover::Hovered, prelude::*, settings::SaveSettingsDeferred, text::{EditableText, LetterSpacing, TextCursorStyle}, ui_widgets::{ScrollArea, TextInput}};
 
-const CREAM: Color = Color::srgb(1.0, 0.86, 0.56);
-const COOL: Color = Color::srgb(0.72, 0.90, 0.90);
+const CREAM: Color = theme::BRASS;
+const COOL: Color = theme::SKY;
 const BUBBLE_SECS: f32 = 8.0;
 
 /// Everything said this session, oldest first. Cleared on `GameReset`.
-#[derive(Resource, Default)] pub struct ChatLog { pub lines: Vec<(Era, String)> }
+#[derive(Resource, Default)] pub struct ChatLog { pub lines: Vec<Line> }
+pub struct Line { pub from: Era, pub text: String, /// seat and name of the sender, in a room on the server
+    by: Option<u8>, name: Option<String> }
 /// Hover/focus tooltip for any HUD element.
 #[derive(Component, Clone, PartialEq, Default)] pub struct Tip { pub title: String, pub body: String }
 /// Opacity of a whole UI subtree, 0..=1.
@@ -138,19 +140,19 @@ fn badge(p: &mut ChildSpawnerCommands, era: Era) {
                     p.spawn((Pickable::IGNORE, theme::text("1924", 0.68, INK)));
                 });
             });
-            p.spawn((Pickable::IGNORE, Node { padding: UiRect { left: Val::Rem(1.3), right: Val::Rem(0.9), top: Val::Rem(0.25), bottom: Val::Rem(0.25) }, margin: UiRect { left: Val::Rem(-0.9), top: Val::Rem(0.45), ..default() }, border: UiRect::all(px(1)), border_radius: BorderRadius { top_right: CornerRadius { x: Val::Rem(1.1), y: Val::Rem(0.8) }, bottom_right: CornerRadius { x: Val::Rem(1.1), y: Val::Rem(0.8) }, ..default() }, ..default() }, BackgroundColor(CARD), BorderColor::all(BRASS)))
-                .with_child((Pickable::IGNORE, theme::text(era.title(), 0.95, CREAM), TextLayout::no_wrap()));
+            p.spawn((Pickable::IGNORE, Node { padding: UiRect { left: Val::Rem(1.3), right: Val::Rem(0.9), top: Val::Rem(0.25), bottom: Val::Rem(0.25) }, margin: UiRect { left: Val::Rem(-0.9), top: Val::Rem(0.45), ..default() }, border: UiRect::all(px(1)), border_radius: BorderRadius { top_right: CornerRadius { x: Val::Rem(1.1), y: Val::Rem(0.8) }, bottom_right: CornerRadius { x: Val::Rem(1.1), y: Val::Rem(0.8) }, ..default() }, ..default() }, BackgroundColor(PAPER), BorderColor::all(INK)))
+                .with_child((Pickable::IGNORE, theme::heading(era.title(), 0.95, INK), TextLayout::no_wrap()));
         }
         Era::Archivist => {
-            p.spawn((Pickable::IGNORE, Node { padding: UiRect::all(Val::Rem(0.28)), column_gap: Val::Rem(0.5), align_items: AlignItems::Center, border: UiRect { bottom: px(3), ..UiRect::all(px(1)) }, border_radius: BorderRadius::all(Val::Rem(0.35)), ..default() }, BackgroundColor(hex(0x2A3135)), BorderColor::all(hex(0x7F8E93)))).with_children(|p| {
+            p.spawn((Pickable::IGNORE, Node { padding: UiRect::all(Val::Rem(0.28)), column_gap: Val::Rem(0.5), align_items: AlignItems::Center, border: UiRect { bottom: px(3), ..UiRect::all(px(1)) }, border_radius: BorderRadius::all(Val::Rem(0.35)), ..default() }, BackgroundColor(theme::SKY), BorderColor::all(INK))).with_children(|p| {
                 p.spawn((Pickable::IGNORE, Node { padding: UiRect::axes(Val::Rem(0.45), Val::Rem(0.1)), border: UiRect { top: px(3), left: px(2), ..default() }, border_radius: BorderRadius::all(Val::Rem(0.15)), ..default() }, BackgroundColor(hex(0xA9BC98)), BorderColor::all(hex(0x7C8F6E)))).with_children(|p| {
                     // Unlit segments behind the lit ones.
                     p.spawn((Pickable::IGNORE, theme::text("1994", 1.5, hex(0x1D2A1C)), LetterSpacing::Rem(0.06)));
                     p.spawn((Pickable::IGNORE, theme::text("8888", 1.5, hex(0x1D2A1C).with_alpha(0.12)), LetterSpacing::Rem(0.06), abs(Val::Rem(0.45), Val::Rem(0.1), Val::Auto, Val::Auto)));
                 });
                 p.spawn((Pickable::IGNORE, Node { flex_direction: FlexDirection::Column, padding: UiRect::right(Val::Rem(0.5)), ..default() })).with_children(|p| {
-                    p.spawn((Pickable::IGNORE, theme::text("USER", 0.5, COOL.with_alpha(0.85)), LetterSpacing::Rem(0.08)));
-                    p.spawn((Pickable::IGNORE, theme::text(era.title().to_uppercase(), 0.78, COOL), TextLayout::no_wrap()));
+                    p.spawn((Pickable::IGNORE, theme::text("USER", 0.5, theme::SOFT), LetterSpacing::Rem(0.08)));
+                    p.spawn((Pickable::IGNORE, theme::heading(era.title(), 0.88, INK), TextLayout::no_wrap()));
                 });
             });
         }
@@ -170,7 +172,7 @@ fn setup(mut commands: Commands, s: Res<Session>, mut hint: ResMut<HintState>, i
             p.spawn((b, Tip::default(), hud_btn(0.0, 2.5))).with_children(|p| {
                 match b {
                     // Speech bubble: no such glyph, so it is drawn.
-                    HudBtn::Chat => { p.spawn((Pickable::IGNORE, Node { width: Val::Rem(1.45), height: Val::Rem(1.05), margin: UiRect::bottom(Val::Rem(0.15)), border_radius: BorderRadius { bottom_left: CornerRadius::circular(Val::Rem(0.05)), ..BorderRadius::all(Val::Rem(0.4)) }, align_items: AlignItems::Center, justify_content: JustifyContent::Center, column_gap: Val::Rem(0.14), ..default() }, BackgroundColor(PAPER))).with_children(|p| for _ in 0..3 { p.spawn((Pickable::IGNORE, Node { width: Val::Rem(0.2), height: Val::Rem(0.2), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(INK))); }); }
+                    HudBtn::Chat => { p.spawn((Pickable::IGNORE, Node { width: Val::Rem(1.45), height: Val::Rem(1.05), margin: UiRect::bottom(Val::Rem(0.15)), border_radius: BorderRadius { bottom_left: CornerRadius::circular(Val::Rem(0.05)), ..BorderRadius::all(Val::Rem(0.4)) }, align_items: AlignItems::Center, justify_content: JustifyContent::Center, column_gap: Val::Rem(0.14), ..default() }, BackgroundColor(INK))).with_children(|p| for _ in 0..3 { p.spawn((Pickable::IGNORE, Node { width: Val::Rem(0.2), height: Val::Rem(0.2), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(PAPER))); }); }
                     b => { p.spawn((Pickable::IGNORE, theme::icon(icons.get(match b { HudBtn::Reveal => Glyph::Eye, HudBtn::Mute => Glyph::Speaker, HudBtn::Journal => Glyph::Book, _ => Glyph::Pause }), 1.5, PAPER))); }
                 }
                 if b == HudBtn::Mute { p.spawn((Slash, Pickable::IGNORE, Node { border: UiRect::all(px(1)), border_radius: BorderRadius::MAX, ..centred(92.0, 12.0) }, BackgroundColor(CREAM), BorderColor::all(INK), UiTransform::from_rotation(Rot2::degrees(-45.0)), Visibility::Hidden)); }
@@ -212,9 +214,12 @@ fn setup(mut commands: Commands, s: Res<Session>, mut hint: ResMut<HintState>, i
     hint.fresh = untouched;
     if untouched && !s.live { title_card(&mut commands, &icons, Chapter::Study, &set); }
 }
-/// Compact square-ish HUD button.
+/// Match the main toolbar while keeping the hit area independent of icon size.
 fn hud_btn(pad_x: f32, w: f32) -> impl Bundle {
-    (Btn::default(), Node { min_width: Val::Rem(w), height: Val::Rem(2.5), padding: UiRect::horizontal(Val::Rem(pad_x)), column_gap: Val::Rem(0.4), align_items: AlignItems::Center, justify_content: JustifyContent::Center, border: UiRect::all(px(2)), border_radius: BorderRadius::all(Val::Rem(0.75)), ..default() }, BackgroundColor(CARD), BorderColor::all(BRASS))
+    (Btn::default(), theme::BtnSkin::default(), Node {
+        min_width: Val::Rem(w), height: Val::Rem(2.5), padding: UiRect::horizontal(Val::Rem(pad_x)),
+        border_radius: BorderRadius::MAX, ..theme::btn_node()
+    }, BorderColor::all(INK))
 }
 
 /// Corner anchors sit inside the safe-area shell. Compact keeps the same corners.
@@ -222,7 +227,7 @@ fn layout(view: Res<theme::Layout>, scale: Res<UiScale>, rem: Res<RemSize>, rig:
     mut label: Query<&mut Text, With<ZoomLabel>>,
     mut roots: Query<(&mut Node, Has<Left>, Has<SwapDock>, Has<ZoomDock>, Has<Hints>, Has<Bubbles>, Has<Strip>),
         (Without<HudBtn>, Or<(With<Left>, With<Right>, With<SwapDock>, With<ZoomDock>, With<Hints>, With<Bubbles>, With<Strip>)>)>,
-    mut buttons: Query<(&HudBtn, &Btn, &Hovered, &mut Node, &mut BackgroundColor, &mut BorderColor)>) {
+    mut buttons: Query<(&HudBtn, &mut Node)>) {
     let zoom = (100.0 * CamRig::default().height / rig.height).round() as u32;
     for mut t in &mut label { t.set_if_neq(Text::new(format!("{zoom}%"))); }
     let edge = px(if view.compact { 10. } else { 16. });
@@ -244,13 +249,10 @@ fn layout(view: Res<theme::Layout>, scale: Res<UiScale>, rem: Res<RemSize>, rig:
             if n.bottom != y { n.bottom = y; }
         }
     }
-    for (id, btn, hover, mut n, mut bg, mut line) in &mut buttons {
+    for (id, mut n) in &mut buttons {
         let width = px(if *id == HudBtn::Reset { size.max(3.8 * rem.0) } else { size });
         if n.min_width != width { n.min_width = width; }
         if n.height != px(size) { n.height = px(size); }
-        let lit = btn.on || hover.0;
-        bg.set_if_neq(BackgroundColor(if btn.on { hex(0x155958) } else if hover.0 { hex(0x374444) } else { CARD }));
-        line.set_if_neq(BorderColor::all(if lit { PAPER } else { BRASS }));
     }
 }
 
@@ -261,8 +263,8 @@ fn hide_hud(ov: Res<Overlay>, mut shell: Query<&mut Visibility, With<HudShell>>)
 }
 
 /// Badge, chapter gears, and either the era swap button (Solo) or the partner's status.
-fn left(compact: Res<theme::Layout>, dock: Query<Entity, With<SwapDock>>, mut commands: Commands, s: Res<Session>, set: Res<Settings>, icons: Res<GlyphIcons>, net: Res<NetStatus>, root: Query<Entity, With<Left>>, added: Query<(), Added<Left>>, mut last: Local<Option<(Era, usize, Mode, bool, KeyCode, NetStatus)>>) {
-    let key = (s.era, s.game.progress(), s.mode, s.partner, key_for(Act::SwapEra, &set.bindings), net.clone());
+fn left(compact: Res<theme::Layout>, dock: Query<Entity, With<SwapDock>>, mut commands: Commands, s: Res<Session>, set: Res<Settings>, icons: Res<GlyphIcons>, net: Res<NetStatus>, root: Query<Entity, With<Left>>, added: Query<(), Added<Left>>, mut last: Local<Option<(Era, usize, Mode, bool, KeyCode, NetStatus, Vec<Mate>)>>) {
+    let key = (s.era, s.game.progress(), s.mode, s.partner, key_for(Act::SwapEra, &set.bindings), net.clone(), s.crew.clone());
     if !compact.is_changed() && added.is_empty() && last.as_ref() == Some(&key) { return; }
     let Ok(root) = root.single() else { return };
     let other = s.era.other();
@@ -288,14 +290,30 @@ fn left(compact: Res<theme::Layout>, dock: Query<Entity, With<SwapDock>>, mut co
                 .with_child((Pickable::IGNORE, Node { align_items: AlignItems::Center, ..default() })).with_children(|p| for i in 0..3 { gear(p, &icons, if compact.compact { 1.35 } else { 1.9 }, i, s.game.progress()); });
             if s.mode != Mode::Solo {
                 let (g, t) = if s.partner { (Glyph::Check, format!("{} is here", other.title())) } else { (Glyph::Hourglass, format!("{} is away", other.title())) };
+                let others: Vec<&Mate> = s.others().collect();
                 p.spawn(plate(0.6)).with_children(|p| {
-                    p.spawn((Pickable::IGNORE, theme::icon(icons.get(g), 1.1, era_color(other))));
-                    p.spawn((Pickable::IGNORE, theme::text(t, 0.7, PAPER), TextLayout::no_wrap()));
+                    if others.is_empty() {
+                        p.spawn((Pickable::IGNORE, theme::icon(icons.get(g), 1.1, era_color(other))));
+                        p.spawn((Pickable::IGNORE, theme::text(t, 0.7, PAPER), TextLayout::no_wrap()));
+                    }
+                    for m in &others { mate(p, m); }
+                    // One colleague: there is room to say it in words.
+                    if let [m] = others[..] { p.spawn((Pickable::IGNORE, theme::text(format!("{} is {}", m.name, if m.here { "here" } else { "away" }), 0.7, PAPER), TextLayout::no_wrap())); }
                 });
             }
         });
     });
     *last = Some(key);
+}
+
+/// A colleague: their initial on the colour of their era, hollow while they are away.
+fn mate(p: &mut ChildSpawnerCommands, m: &Mate) {
+    let color = era_color(m.era);
+    let initial: String = m.name.chars().find(|c| c.is_ascii_alphanumeric()).unwrap_or('?').to_uppercase().collect();
+    p.spawn((Hovered::default(), Pickable { should_block_lower: false, is_hoverable: true }, Tip { title: m.name.clone(), body: format!("{}, {}. {}", m.era.title(), m.era.year(), if m.here { "At work." } else { "Away." }) },
+        Node { width: Val::Rem(1.35), height: Val::Rem(1.35), flex_shrink: 0.0, align_items: AlignItems::Center, justify_content: JustifyContent::Center, border: UiRect::all(px(2)), border_radius: BorderRadius::MAX, ..default() },
+        BorderColor::all(color.with_alpha(if m.here { 1.0 } else { 0.6 })), BackgroundColor(if m.here { color } else { Color::NONE })))
+        .with_child((Pickable::IGNORE, theme::text(initial, 0.72, if m.here { INK } else { color })));
 }
 
 /// Mute slash, unread counters and tooltips of the top-right buttons.
@@ -340,10 +358,10 @@ fn inventory(compact: Res<theme::Layout>, mut commands: Commands, s: Res<Session
     commands.entity(root).despawn_children().with_children(|p| {
         for i in 0..key.2.len().max(if compact.compact { 0 } else { 3 }) {
             let Some(&item) = key.2.get(i) else {
-                p.spawn((Pickable::IGNORE, node.clone(), BackgroundColor(CARD.with_alpha(0.42)), BorderColor::all(PAPER.with_alpha(0.35)))).with_child((Pickable::IGNORE, Node { width: Val::Rem(0.35), height: Val::Rem(0.35), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(PAPER.with_alpha(0.35))));
+                p.spawn((Pickable::IGNORE, node.clone(), BackgroundColor(PAPER.with_alpha(0.38)), BorderColor::all(INK.with_alpha(0.6)))).with_child((Pickable::IGNORE, Node { width: Val::Rem(0.35), height: Val::Rem(0.35), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(PAPER.with_alpha(0.35))));
                 continue;
             };
-            let mut slot = p.spawn((Slot(item), Btn::default(), Tip { title: item.name().into(), body: item.blurb().into() }, node.clone(), BackgroundColor(CARD), BorderColor::all(if key.3 { Color::WHITE } else { BRASS })));
+            let mut slot = p.spawn((Slot(item), Btn::default(), Tip { title: item.name().into(), body: item.blurb().into() }, node.clone(), theme::BtnSkin::default(), BorderColor::all(INK)));
             slot.with_child((Pickable::IGNORE, theme::icon(icons.get(item.glyph()), 2.0, if key.3 { Color::WHITE } else { era_color(key.0) })));
             // The two ticket halves and the three keys share a glyph: letter them.
             let letter = match item { Item::TicketLeft => "L", Item::TicketRight => "R", Item::Chronokey => "C", Item::PendulumKey => "P", Item::FuseKey => "F", _ => "" };
@@ -359,7 +377,7 @@ fn inventory(compact: Res<theme::Layout>, mut commands: Commands, s: Res<Session
 fn effects(mut commands: Commands, mut fx: MessageReader<Fx>, s: Res<Session>, set: Res<Settings>, icons: Res<GlyphIcons>, ov: Res<Overlay>, mut log: ResMut<ChatLog>, mut spin: ResMut<Spin>, lane: Query<Entity, With<Lane>>, bubbles: Query<(Entity, Option<&Children>), With<Bubbles>>, mut toasts: Query<(Entity, &Toast, &mut Life)>, alive: Query<(), With<Bubble>>) {
     let Ok(lane) = lane.single() else { return };
     let mut shown = Vec::new();
-    for Fx(e) in fx.read() {
+    for Fx(e, by) in fx.read() {
         match e {
             Effect::Toast { era, text } if *era == s.era || s.mode == Mode::Solo => {
                 if shown.contains(&text) { continue; }
@@ -383,7 +401,7 @@ fn effects(mut commands: Commands, mut fx: MessageReader<Fx>, s: Res<Session>, s
                     gear(p, &icons, 2.1, 0, 1);
                     p.spawn((Pickable::IGNORE, Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() })).with_children(|p| {
                         p.spawn((Pickable::IGNORE, theme::text("ENIGMA SOLVED", 0.65, BRASS), LetterSpacing::Rem(0.14)));
-                        p.spawn((Pickable::IGNORE, theme::text(enigma_name(id), 1.15, PAPER), TextLayout::justify(Justify::Center)));
+                        p.spawn((Pickable::IGNORE, theme::heading(enigma_name(id), 1.15, PAPER), TextLayout::justify(Justify::Center)));
                     });
                     gear(p, &icons, 2.1, 0, 1);
                 }).id();
@@ -396,12 +414,13 @@ fn effects(mut commands: Commands, mut fx: MessageReader<Fx>, s: Res<Session>, s
             }
             Effect::ChapterDone(c) => { spin.boost = 8.0; if let Some(n) = match c { Chapter::Study => Some(Chapter::Clocktower), Chapter::Clocktower => Some(Chapter::Observatory), _ => None } { title_card(&mut commands, &icons, n, &set); } }
             Effect::Chat { from, text } => {
-                log.lines.push((*from, text.clone()));
+                let name = s.name(*by).map(str::to_owned);
+                log.lines.push(Line { from: *from, text: text.clone(), by: *by, name: name.clone() });
                 if *ov == Overlay::Chat { continue; }
                 let Ok((root, kids)) = bubbles.single() else { continue };
                 let shown: Vec<Entity> = kids.map(|k| k.iter().filter(|e| alive.contains(*e)).collect()).unwrap_or_default();
                 if shown.len() >= 3 { commands.entity(shown[0]).try_despawn(); }
-                let id = commands.spawn((Bubble, Life { age: 0.0, secs: BUBBLE_SECS, slide: vec2(-1.5, 0.0) }, Fade(0.0), Pickable::IGNORE, Node::default())).with_children(|p| speech(p, &icons, *from, text, *from == s.era)).id();
+                let id = commands.spawn((Bubble, Life { age: 0.0, secs: BUBBLE_SECS, slide: vec2(-1.5, 0.0) }, Fade(0.0), Pickable::IGNORE, Node::default())).with_children(|p| speech(p, &icons, *from, text, name.as_deref(), s.mine(*from, *by))).id();
                 commands.entity(root).add_child(id);
             }
             _ => {}
@@ -410,11 +429,11 @@ fn effects(mut commands: Commands, mut fx: MessageReader<Fx>, s: Res<Session>, s
 }
 
 /// One chat bubble: cream paper for 1924, terminal grey for 1994, always with the sender's name.
-fn speech(p: &mut ChildSpawnerCommands, icons: &GlyphIcons, from: Era, text: &str, me: bool) {
+fn speech(p: &mut ChildSpawnerCommands, icons: &GlyphIcons, from: Era, text: &str, name: Option<&str>, me: bool) {
     let (bg, line) = match from { Era::Curator => (PAPER, hex(0xB07C22)), Era::Archivist => (hex(0xCFE0DF), hex(0x3F6B6E)) };
     let r = CornerRadius::circular(Val::Rem(if from == Era::Curator { 0.9 } else { 0.35 }));
     p.spawn((Pickable::IGNORE, Node { flex_direction: FlexDirection::Column, padding: UiRect::axes(Val::Rem(0.75), Val::Rem(0.35)), border: UiRect::all(px(2)), border_radius: BorderRadius { top_left: r, top_right: r, bottom_right: r, bottom_left: CornerRadius::circular(px(2)) }, max_width: Val::Rem(17.0), ..default() }, BackgroundColor(bg), BorderColor::all(line))).with_children(|p| {
-        p.spawn((Pickable::IGNORE, theme::text(format!("{}{}, {}", from.title(), if me { " (you)" } else { "" }, from.year()), 0.6, hex(0x4A3A1C))));
+        p.spawn((Pickable::IGNORE, theme::text(format!("{}{}, {}", name.unwrap_or(from.title()), if me { " (you)" } else { "" }, from.year()), 0.6, hex(0x4A3A1C))));
         p.spawn((Pickable::IGNORE, Node { column_gap: Val::Rem(0.4), align_items: AlignItems::Center, ..default() })).with_children(|p| {
             if let Some((g, _)) = QUICK_CHAT.iter().find(|q| q.1 == text) { p.spawn((Pickable::IGNORE, theme::icon(icons.get(*g), 1.2, INK))); }
             p.spawn((Pickable::IGNORE, theme::text(text, 0.85, INK), TextLayout::linebreak(LineBreak::WordOrCharacter)));
@@ -428,7 +447,7 @@ fn title_card(commands: &mut Commands, icons: &GlyphIcons, c: Chapter, set: &Set
         p.spawn((Pickable::IGNORE, Node { width: percent(100), padding: UiRect::axes(Val::Rem(1.0), Val::Rem(1.6)), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Rem(0.35), border: UiRect::vertical(px(2)), ..default() }, BackgroundColor(INK.with_alpha(if set.high_contrast { 1.0 } else { 0.9 })), BorderColor::all(BRASS))).with_children(|p| {
             p.spawn((Pickable::IGNORE, Node { margin: UiRect::bottom(Val::Rem(0.4)), ..default() })).with_children(|p| for i in 0..3 { gear(p, icons, 2.8, i, progress); });
             p.spawn((Pickable::IGNORE, theme::text(format!("CHAPTER {}", chapter_numeral(c)), 0.95, BRASS), LetterSpacing::Rem(0.3)));
-            p.spawn((Pickable::IGNORE, theme::text(chapter_name(c), 2.4, PAPER), TextLayout::justify(Justify::Center)));
+            p.spawn((Pickable::IGNORE, theme::heading(chapter_name(c), 2.15, PAPER), TextLayout::justify(Justify::Center)));
             p.spawn((Pickable::IGNORE, theme::text(chapter_quip(c), 0.95, COOL), TextLayout::justify(Justify::Center)));
         });
     });
@@ -593,15 +612,15 @@ fn chat_ui(mut commands: Commands, ov: Res<Overlay>, s: Res<Session>, icons: Res
         card.with_children(|p| {
             p.spawn((ChatPart::Heading, Node { align_items: AlignItems::Center, column_gap: px(10),
                 flex_shrink: 0., padding: UiRect::left(px(6)), ..default() })).with_children(|p| {
-                p.spawn(theme::icon(icons.get(Glyph::Phone), 1.5, BRASS));
-                p.spawn((ChatTitle, theme::text(format!("{}  /  {}", s.era.other().title(), s.era.other().year()), 1.07, PAPER),
+                p.spawn(theme::icon(icons.get(Glyph::Phone), 1.5, theme::TEAL));
+                p.spawn((ChatTitle, theme::heading(format!("{}  /  {}", s.era.other().title(), s.era.other().year()), 1.1, INK),
                     Node { flex_grow: 1., min_width: px(0), ..default() }));
                 p.spawn((ChatBtn::Replies, theme::tool(icons.1.replies.clone(), "Quick replies")));
                 p.spawn((ChatBtn::Close, theme::tool(icons.get(Glyph::Cross), "Close chat")));
             });
             p.spawn((ChatHistory, ChatPart::Messages, theme::Thumbed::default(), ScrollArea,
                 Node { padding: UiRect::all(px(11)), row_gap: px(7), border_radius: BorderRadius::all(px(11)),
-                    ..theme::card_body() }, BackgroundColor(Color::BLACK.with_alpha(0.28))));
+                    ..theme::card_body() }, BackgroundColor(theme::TEAL.with_alpha(0.08))));
             p.spawn((ChatPart::Replies, ScrollArea, theme::Thumbed::default(),
                 Node { padding: UiRect::axes(px(5), px(4)), ..theme::card_body() })).with_children(|p| {
                 p.spawn(theme::grid(2, 7.)).with_children(|p| {
@@ -619,8 +638,8 @@ fn chat_ui(mut commands: Commands, ov: Res<Overlay>, s: Res<Session>, icons: Res
             p.spawn((ChatPart::Composer, Node { column_gap: px(10), flex_shrink: 0., ..default() })).with_children(|p| {
                 p.spawn((Node { flex_grow: 1., flex_basis: px(0), min_width: px(0), border: UiRect::all(px(2)),
                     border_radius: BorderRadius::all(px(12)), align_items: AlignItems::Center, overflow: Overflow::clip(), ..default() },
-                    BackgroundColor(PAPER), BorderColor::all(BRASS))).with_children(|p| {
-                    let e = p.spawn((ChatInput, Name::new("Message"), TextInput, EditableText {
+                    BackgroundColor(Color::WHITE), BorderColor::all(INK))).with_children(|p| {
+                    let e = p.spawn((ChatInput, super::keyboard::Keys::Chat, Name::new("Message"), TextInput, EditableText {
                         max_characters: Some(120), allow_newlines: false, ..default() },
                         TextLayout::no_wrap(), TextFont { font_size: FontSize::Rem(0.95), ..default() }, TextColor(INK),
                         TextCursorStyle { color: INK, ..default() }, TabIndex(0), Node { width: percent(100),
@@ -690,22 +709,22 @@ fn chat_history(mut commands: Commands, log: Res<ChatLog>, s: Res<Session>,
                 p.spawn((theme::text("Send a message across the decades.", 0.84, theme::SOFT),
                     Node { align_self: AlignSelf::Center, margin: UiRect::vertical(Val::Auto), ..default() }));
             }
-            for (from, message) in &log.lines {
-                let me = *from == s.era;
+            for Line { from, text: message, by, name } in &log.lines {
+                let me = s.mine(*from, *by);
                 let mut corners = BorderRadius::all(px(15));
                 if me { corners.bottom_right = CornerRadius::circular(px(3)); }
                 else { corners.bottom_left = CornerRadius::circular(px(3)); }
-                let ink = if me { Color::WHITE } else { INK };
-                let label = if me { "You" } else { from.title().trim_start_matches("The ") };
-                let accent = if me { hex(0x9EF3D6) } else { hex(0x764410) };
+                let ink = INK;
+                let label = if me { "You" } else { name.as_deref().unwrap_or(from.title().trim_start_matches("The ")) };
+                let accent = if me { hex(0x77420B) } else { hex(0x12556D) };
                 p.spawn(Node {
                     width: percent(100), flex_shrink: 0.,
                     justify_content: if me { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
                     ..default()
                 }).with_children(|p| {
                     p.spawn((Node { max_width: percent(83), min_width: px(0), padding: UiRect::axes(px(14), px(8)),
-                        border_radius: corners, ..default() },
-                        BackgroundColor(if me { hex(0x12534F) } else { hex(0xF7E8C6) })))
+                        border_radius: corners, border: px(1.5).all(), ..default() }, BorderColor::all(INK),
+                        BackgroundColor(if me { hex(0xFFE395) } else { theme::SKY })))
                         .with_child((theme::text(format!("{label}  "), 0.75, accent),
                             TextLayout::linebreak(LineBreak::WordOrCharacter),
                             children![(TextSpan::new(theme::clean(message)), TextFont { font_size: FontSize::Rem(0.9), ..default() }, TextColor(ink))]));

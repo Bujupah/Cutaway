@@ -24,8 +24,8 @@ pub fn plugin(app: &mut App) {
 struct Look { page: Color, card: Color, line: Color, soft: Color }
 fn look(era: Era) -> Look {
     match era {
-        Era::Curator => Look { page: PAPER, card: hex(0xFFFBEF), line: hex(0xB07C22), soft: hex(0x5A4520) },
-        Era::Archivist => Look { page: hex(0xDDE6E5), card: hex(0xF7FAF9), line: hex(0x3F6B6E), soft: hex(0x2C4A4D) },
+        Era::Curator => Look { page: hex(0xFFEAB2), card: PAPER, line: INK, soft: theme::SOFT },
+        Era::Archivist => Look { page: theme::SKY, card: hex(0xF7FAF9), line: INK, soft: theme::SOFT },
     }
 }
 
@@ -44,7 +44,7 @@ fn open(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>>, i
     commands.spawn((Root, theme::overlay_root())).with_children(|p| { let mut card = p.spawn(theme::card(46.0)); card.insert(BorderColor::all(look(s.era).line)); card.entry::<Node>().and_modify(|mut n| n.height = percent(100)); card.with_children(|p| {
         p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center,
             column_gap: px(9), row_gap: px(6), flex_wrap: FlexWrap::Wrap, flex_shrink: 0., ..default() }).with_children(|p| {
-            if !layout.narrow { p.spawn((Title, theme::text("", 1.12, PAPER))); }
+            if !layout.narrow { p.spawn((Title, theme::heading("", 1.12, INK))); }
             p.spawn(Node { column_gap: px(7), flex_wrap: FlexWrap::Wrap, row_gap: px(6), ..default() }).with_children(|p| {
                 for (t, g, l) in TABS {
                     let mut b = if layout.compact { p.spawn((Do::Tab(t), theme::button(l))) }
@@ -52,8 +52,7 @@ fn open(mut commands: Commands, ov: Res<Overlay>, state: Res<State<AppState>>, i
                     b.entry::<Node>().and_modify(|mut n| n.padding = UiRect::axes(px(10), px(5)));
                     if book.tab == t { first = Some(b.id()); }
                 }
-                p.spawn((Do::Close, theme::icon_button(icons.get(Glyph::Cross), ""), theme::Tip("Close".into())))
-                    .entry::<Node>().and_modify(|mut n| { n.min_width = px(50); n.padding = UiRect::all(px(5)); });
+                p.spawn((Do::Close, theme::tool(icons.get(Glyph::Cross), "Close")));
             });
         });
         p.spawn((Page, theme::Thumbed(look(s.era).line), Node { padding: UiRect::all(px(12)), border_radius: BorderRadius::all(Val::Rem(0.6)), ..theme::card_body() }, ScrollPosition::default(), BackgroundColor(PAPER)));
@@ -131,7 +130,7 @@ fn page(layout: Res<theme::Layout>, mut commands: Commands, s: Res<Session>, ico
 
 fn heading(p: &mut ChildSpawnerCommands, t: &str, side: &str, l: &Look) {
     p.spawn((Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::End, column_gap: Val::Rem(0.6), border: UiRect::bottom(px(2)), padding: UiRect::bottom(Val::Rem(0.15)), flex_shrink: 0.0, ..default() }, BorderColor::all(l.line))).with_children(|p| {
-        p.spawn(theme::text(t, 1.0, l.soft));
+        p.spawn(theme::heading(t, 1.0, INK));
         p.spawn((theme::text(side.to_uppercase(), 0.65, l.soft), LetterSpacing::Rem(0.08)));
     });
 }
@@ -147,7 +146,7 @@ fn lead_row(p: &mut ChildSpawnerCommands, icons: &GlyphIcons, g: Glyph, t: &str,
 }
 fn blank(p: &mut ChildSpawnerCommands, a: &str, b: &str, l: &Look) {
     p.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, justify_content: JustifyContent::Center, row_gap: Val::Rem(0.3), flex_grow: 1.0, ..default() }).with_children(|p| {
-        p.spawn(theme::text(a, 1.1, l.soft));
+        p.spawn(theme::heading(a, 1.1, l.soft));
         p.spawn((theme::text(b, 0.85, INK), TextLayout::justify(Justify::Center)));
     });
 }

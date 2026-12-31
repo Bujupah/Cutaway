@@ -36,13 +36,18 @@ void cutaway_safe_area(float *left, float *top, float *right, float *bottom) {
         return;
     }
     UIEdgeInsets insets = view.safeAreaInsets;
+    // Launched while the phone is held upright, UIKit keeps the portrait insets
+    // for our landscape window until the phone is next turned. Lay them on their side:
+    // the cutout may be at either end, and the home indicator needs less room.
+    CGSize size = view.bounds.size;
+    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone && size.width > size.height
+        && insets.top > 0 && insets.left == 0 && insets.right == 0) {
+        insets = UIEdgeInsetsMake(0, insets.top, insets.bottom > 0 ? 21 : 0, insets.top);
+    }
     *left = (float)insets.left;
     *top = (float)insets.top;
     *right = (float)insets.right;
-    // The guide tracks both hardware and software keyboard transitions and
-    // shrinks back to the safe area when the on-screen keyboard goes away.
-    CGFloat keyboard = view.keyboardLayoutGuide.layoutFrame.size.height;
-    *bottom = (float)MAX(insets.bottom, keyboard);
+    *bottom = (float)insets.bottom;
 }
 
 @implementation CutawaySceneDelegate

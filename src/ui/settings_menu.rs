@@ -1,10 +1,10 @@
 //! Settings overlay: audio, accessibility, gameplay and key bindings. (Owner: menu agent.)
 //! `toggle` and `slider` are also used by the main menu. All edits go straight to `Settings` and are saved a second later.
-use super::{focus::{Btn, Focus, Pressed}, theme::{self, text, BRASS, PAPER}};
+use super::{focus::{Btn, Focus, Pressed}, theme::{self, text, BRASS, INK}};
 use crate::{face::GlyphIcons, sim::Glyph, bridge::input::{Act, Controls, default_key, key_for, parse_key}, core::*, settings::Settings, sim::Action};
 use bevy::{input::InputSystems, picking::events::{PointerDrag, PointerDragEnd, PointerPress, PointerRelease}, prelude::*, settings::{SaveSettingsDeferred, SaveSettingsSync}, ui_widgets::{ScrollArea, ScrollIntoView}};
 
-pub const MUTED: Color = Color::srgb(0.72, 0.70, 0.64);
+pub const MUTED: Color = theme::SOFT;
 
 /// A yes/no setting.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
@@ -65,7 +65,7 @@ pub fn plugin(app: &mut App) {
 fn row(p: &mut ChildSpawnerCommands, label: &str, hint: &str, control: impl FnOnce(&mut ChildSpawnerCommands)) {
     p.spawn(Node { flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, column_gap: px(10), row_gap: px(3), flex_shrink: 0.0, ..default() }).with_children(|p| {
         p.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, flex_shrink: 1.0, min_width: px(0), flex_basis: rem(8), ..default() }).with_children(|p| {
-            p.spawn(text(label, 0.95, PAPER));
+            p.spawn(text(label, 0.95, INK));
             if !hint.is_empty() { p.spawn(text(hint, 0.7, MUTED)); }
         });
         control(p);
@@ -74,9 +74,9 @@ fn row(p: &mut ChildSpawnerCommands, label: &str, hint: &str, control: impl FnOn
 /// On/off switch: position, word and colour all say the same thing.
 pub fn toggle(p: &mut ChildSpawnerCommands, flag: Flag, s: &Settings, disabled: bool) -> Entity {
     let on = flag.get(s);
-    p.spawn((flag, Btn { disabled, on }, Node { width: rem(4.2), height: px(49), flex_shrink: 0.0, align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, flex_direction: switch_dir(on), padding: UiRect::axes(rem(0.35), rem(0.2)), border: px(2).all(), border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(BRASS), BackgroundColor(theme::INK))).with_children(|p| {
-        p.spawn((FlagKnob(flag), Node { width: rem(1.1), height: rem(1.1), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(if on { BRASS } else { MUTED })));
-        p.spawn(Node { flex_grow: 1.0, justify_content: JustifyContent::Center, ..default() }).with_children(|p| { p.spawn((FlagText(flag), text(if on { "On" } else { "Off" }, 0.85, PAPER))); });
+    p.spawn((flag, Btn { disabled, on }, Node { width: rem(4.2), height: px(49), flex_shrink: 0.0, align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, flex_direction: switch_dir(on), padding: UiRect::axes(rem(0.35), rem(0.2)), border: px(2).all(), border_radius: BorderRadius::MAX, ..default() }, theme::BtnSkin::default(), BorderColor::all(INK), BackgroundColor(Color::NONE))).with_children(|p| {
+        p.spawn((FlagKnob(flag), Node { width: rem(1.1), height: rem(1.1), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(if on { INK } else { MUTED })));
+        p.spawn(Node { flex_grow: 1.0, justify_content: JustifyContent::Center, ..default() }).with_children(|p| { p.spawn((FlagText(flag), text(if on { "On" } else { "Off" }, 0.85, INK))); });
     }).id()
 }
 fn switch_dir(on: bool) -> FlexDirection { if on { FlexDirection::RowReverse } else { FlexDirection::Row } }
@@ -85,16 +85,16 @@ fn slider(p: &mut ChildSpawnerCommands, sl: Slide, s: &Settings, disabled: bool)
     let v = sl.get(s);
     p.spawn(Node { flex_grow: 1.0, flex_basis: basis, max_width: percent(100), align_items: AlignItems::Center, column_gap: rem(0.6), ..default() }).with_children(|p| {
         slider_track(p, sl, s, disabled);
-        p.spawn(Node { width: rem(3.2), flex_shrink: 0.0, justify_content: JustifyContent::End, ..default() }).with_children(|p| { p.spawn((SlideText(sl), text(sl.show(v), 0.9, PAPER))); });
+        p.spawn(Node { width: rem(3.2), flex_shrink: 0.0, justify_content: JustifyContent::End, ..default() }).with_children(|p| { p.spawn((SlideText(sl), text(sl.show(v), 0.9, INK))); });
     });
 }
 
 fn slider_track(p: &mut ChildSpawnerCommands, sl: Slide, s: &Settings, disabled: bool) {
     let v = sl.get(s);
         p.spawn((sl, super::focus::GrabX, Btn { disabled, on: false }, Node { flex_grow: 1.0, min_width: px(40), height: px(50), align_items: AlignItems::Center, padding: UiRect::horizontal(rem(0.72)), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(Color::NONE))).with_children(|p| {
-            p.spawn((Track, Node { width: percent(100), height: rem(0.33), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.22)))).with_children(|p| {
-                p.spawn((Fill(sl), Node { width: percent(sl.fraction(v) * 100.0), height: percent(100), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(if disabled { MUTED } else { BRASS })));
-                p.spawn((Knob(sl), Node { position_type: PositionType::Absolute, left: percent(sl.fraction(v) * 100.0), top: rem(-0.435), width: rem(1.2), height: rem(1.2), margin: UiRect::left(rem(-0.6)), border: px(3).all(), border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(theme::INK), BackgroundColor(PAPER)));
+            p.spawn((Track, Node { width: percent(100), height: rem(0.33), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(INK.with_alpha(0.22)))).with_children(|p| {
+                p.spawn((Fill(sl), Node { width: percent(sl.fraction(v) * 100.0), height: percent(100), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(if disabled { MUTED } else { theme::TEAL })));
+                p.spawn((Knob(sl), Node { position_type: PositionType::Absolute, left: percent(sl.fraction(v) * 100.0), top: rem(-0.435), width: rem(1.2), height: rem(1.2), margin: UiRect::left(rem(-0.6)), border: px(3).all(), border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(INK), BackgroundColor(BRASS)));
             });
         });
 }
@@ -143,8 +143,8 @@ fn open(icons: Res<GlyphIcons>, layout: Res<theme::Layout>, mut commands: Comman
             if !layout.short {
                 p.spawn(Node { align_items: AlignItems::Center, column_gap: px(12), flex_shrink: 0.,
                     padding: UiRect::bottom(px(8)), ..default() }).with_children(|p| {
-                    p.spawn(theme::icon(icons.get(Glyph::Gear), 1.5, BRASS));
-                    p.spawn((text("Settings", 1.36, PAPER), Node { flex_grow: 1., ..default() }));
+                    p.spawn(theme::icon(icons.get(Glyph::Gear), 1.5, theme::TEAL));
+                    p.spawn((theme::heading("Settings", 1.45, INK), Node { flex_grow: 1., ..default() }));
                     p.spawn((theme::tool(icons.get(Glyph::Cross), "Close settings"), Do::Close));
                 });
             }
@@ -156,11 +156,9 @@ fn open(icons: Res<GlyphIcons>, layout: Res<theme::Layout>, mut commands: Comman
                         }} else { name };
                         let selected = t == menu.tab;
                         let mut tab = p.spawn((Do::Tab(t), Btn { on: selected, disabled: false },
-                            Node { padding: UiRect::all(px(4)), border: UiRect::bottom(px(3)),
-                                border_radius: BorderRadius::all(px(5)), ..theme::btn_node() },
-                            BackgroundColor(if selected { BRASS.with_alpha(0.15) } else { Color::BLACK.with_alpha(0.16) }),
-                            BorderColor::all(if selected { BRASS } else { PAPER.with_alpha(0.18) })));
-                        tab.with_child((Pickable::IGNORE, text(label, 0.92, if selected { theme::hex(0xFFDA88) } else { PAPER })));
+                            theme::BtnSkin::default(), BorderColor::all(INK),
+                            Node { padding: UiRect::all(px(4)), ..theme::btn_node() }));
+                        tab.with_child((Pickable::IGNORE, text(label, 0.92, INK)));
                         if selected { current = Some(tab.id()); }
                     }
                 });
@@ -189,13 +187,13 @@ fn audio(p: &mut ChildSpawnerCommands, s: &Settings, layout: theme::Layout, icon
             ("Voice", Slide::Voice, icons.1.voice.clone()),
         ] {
             p.spawn((Node { flex_direction: FlexDirection::Column, min_width: px(0),
-                border_radius: BorderRadius::all(px(12)), row_gap: px(if short { 0 } else { 9 }),
+                border_radius: BorderRadius::all(px(18)), row_gap: px(if short { 0 } else { 9 }),
                 padding: UiRect::axes(px(if short { 10 } else { 19 }), px(if short { 4 } else { 16 })),
-                ..default() }, BackgroundColor(PAPER.with_alpha(0.065)))).with_children(|p| {
+                ..default() }, BackgroundColor(theme::TEAL.with_alpha(0.075)))).with_children(|p| {
                 p.spawn(Node { align_items: AlignItems::Center, column_gap: px(9), ..default() }).with_children(|p| {
-                    p.spawn(theme::icon(icon, 1.2, BRASS));
-                    p.spawn((text(label, 0.9, PAPER), Node { flex_grow: 1., ..default() }));
-                    p.spawn((SlideText(sl), text(sl.show(sl.get(s)), 0.9, theme::TEAL_TEXT)));
+                    p.spawn(theme::icon(icon, 1.2, theme::TEAL));
+                    p.spawn((text(label, 0.9, INK), Node { flex_grow: 1., ..default() }));
+                    p.spawn((SlideText(sl), text(sl.show(sl.get(s)), 0.9, theme::TEAL)));
                 });
                 slider_track(p, sl, s, false);
             });
@@ -224,9 +222,9 @@ fn access(p: &mut ChildSpawnerCommands, s: &Settings, layout: theme::Layout) {
     });
 }
 fn play(p: &mut ChildSpawnerCommands, s: &Settings, joined: bool, owner: bool, host: bool) {
-    if owner { p.spawn(text("These rules were settled when you opened the room. Your next game follows your changes.", 0.85, BRASS)); }
-    else if joined { p.spawn(text("Your host sets these rules, so they can only be changed on the host's machine.", 0.85, BRASS)); }
-    else if host { p.spawn(text("You are hosting: changes apply to both players.", 0.85, BRASS)); }
+    if owner { p.spawn(text("These rules were settled when you opened the room. Your next game follows your changes.", 0.85, theme::TEAL)); }
+    else if joined { p.spawn(text("Your host sets these rules, so they can only be changed on the host's machine.", 0.85, theme::TEAL)); }
+    else if host { p.spawn(text("You are hosting: changes apply to both players.", 0.85, theme::TEAL)); }
     row(p, "Relaxed mode", "Removes time pressure from the puzzles.", |p| { toggle(p, Flag::Relaxed, s, joined); });
     row(p, "Exit lever window", "How far apart the two exit levers may be pulled.", |p| slider(p, Slide::SyncWindow, s, joined));
 }
@@ -250,7 +248,7 @@ fn keys(p: &mut ChildSpawnerCommands, s: &Settings, layout: theme::Layout, group
         });
     }
     p.spawn(Node { align_items: AlignItems::Center, flex_shrink: 0., ..default() }).with_children(|p| {
-        p.spawn((Notice, text(KEYS_HINT, 0.8, BRASS), Node { flex_grow: 1., ..default() }));
+        p.spawn((Notice, text(KEYS_HINT, 0.8, theme::TEAL), Node { flex_grow: 1., ..default() }));
         if group.is_none() { p.spawn((theme::button("Reset to defaults"), Do::ResetKeys)); }
     });
     p.spawn(Node { column_gap: px(22), ..theme::grid(columns, 6.) }).with_children(|p| {
@@ -258,10 +256,10 @@ fn keys(p: &mut ChildSpawnerCommands, s: &Settings, layout: theme::Layout, group
         for &a in &Act::ALL[range] {
             p.spawn(Node { align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween,
                 column_gap: px(5), ..default() }).with_children(|p| {
-                p.spawn(text(act_name(a), 0.82, PAPER));
+                p.spawn(text(act_name(a), 0.82, INK));
                 p.spawn((Do::Rebind(a), Btn::default(), theme::BtnSkin::default(), BorderColor::DEFAULT,
                     Node { width: percent(46), padding: UiRect::all(px(4)), ..theme::btn_node() }))
-                    .with_child((KeyLabel(a), text(key_name(key_for(a, &s.bindings)), 0.8, PAPER), TextLayout::justify(Justify::Center)));
+                    .with_child((KeyLabel(a), text(key_name(key_for(a, &s.bindings)), 0.8, INK), TextLayout::justify(Justify::Center)));
             });
         }
     });
@@ -388,7 +386,7 @@ fn draw_flags(s: Res<Settings>, mut q: Query<(&Flag, &mut Btn, &mut Node)>, mut 
     if !s.is_changed() { return; }
     for (f, mut b, mut n) in &mut q { if b.disabled { continue; } let on = f.get(&s); if b.on != on { b.on = on; n.flex_direction = switch_dir(on); } }
     for (f, mut t) in &mut texts { t.set_if_neq(Text::new(if f.0.get(&s) { "On" } else { "Off" })); }
-    for (f, mut c) in &mut knobs { c.0 = if f.0.get(&s) { BRASS } else { MUTED }; }
+    for (f, mut c) in &mut knobs { c.0 = if f.0.get(&s) { INK } else { MUTED }; }
 }
 fn draw_slides(s: Res<Settings>, drag: Res<Dragging>, sliders: Query<(&Slide, &Btn)>, mut parts: ParamSet<(Query<(&Fill, &mut Node)>, Query<(&Knob, &mut Node)>)>, mut texts: Query<(&SlideText, &mut Text)>) {
     if !s.is_changed() && !drag.is_changed() { return; }

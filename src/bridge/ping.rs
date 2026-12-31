@@ -1,4 +1,4 @@
-//! Pings: the radial wheel, and the markers both players see at the same spot of their own room.
+//! Pings: the radial wheel, and the markers everybody sees at the same spot of their own room.
 use super::{camera::MainCam, input::*, interact::{Hover, Overlaid, prop_center}};
 use crate::{core::*, face::GlyphIcons, kit::*, palette::hex, rooms::room_origin, settings::Settings, sim::*, ui::theme};
 use bevy::{camera::{primitives::Aabb, visibility::NoFrustumCulling}, light::{NotShadowCaster, NotShadowReceiver}, prelude::*, ui::UiTransform};
@@ -26,7 +26,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (arrive, ghosts).chain().in_set(Flow::React))
         .add_systems(Update, follow.after(super::camera::drive).in_set(Flow::React));
 }
-fn tint(e: Era) -> Color { match e { Era::Curator => theme::BRASS, Era::Archivist => theme::TEAL_TEXT } }
+fn tint(e: Era) -> Color { match e { Era::Curator => theme::BRASS, Era::Archivist => theme::SKY } }
 /// Keep a room-local point inside the diorama.
 fn in_room(p: Vec3) -> Vec3 { p.clamp(vec3(-5.4, 0.0, -5.4), vec3(5.4, 5.4, 5.4)) }
 
@@ -81,8 +81,8 @@ fn wheel((scale, time): (Res<UiScale>, Res<Time<Real>>), mouse: Res<Mouse>, butt
     for (p, mut t, mut bg, mut b) in &mut petals {
         let on = w.sel == Some(p.0);
         t.scale = Vec2::splat(if on { 1.14 } else { 1.0 });
-        bg.0 = if on { tint(s.era).mix(&theme::INK, 0.45) } else { theme::CARD };
-        *b = BorderColor::all(if on { theme::PAPER } else { tint(s.era) });
+        bg.0 = if on { tint(s.era) } else { theme::PAPER };
+        *b = BorderColor::all(theme::INK);
     }
 }
 fn spawn_wheel(commands: &mut Commands, icons: &GlyphIcons, at: Vec2, color: Color) {
@@ -94,7 +94,7 @@ fn spawn_wheel(commands: &mut Commands, icons: &GlyphIcons, at: Vec2, color: Col
             for (i, icon) in PingIcon::ALL.into_iter().enumerate() {
                 let d = petal_dir(i) * R;
                 w.spawn(Node { position_type: PositionType::Absolute, left: Val::Rem(d.x), top: Val::Rem(d.y), width: px(0), height: px(0), ..default() }).with_children(|p| {
-                    p.spawn((Petal(i), UiTransform::default(), disc(PETAL / 2.0), BackgroundColor(theme::CARD), BorderColor::all(color))).with_children(|b| { b.spawn(theme::icon(icons.get(icon.glyph()), 2.1, theme::PAPER)); });
+                    p.spawn((Petal(i), UiTransform::default(), disc(PETAL / 2.0), BackgroundColor(theme::PAPER), BorderColor::all(theme::INK))).with_children(|b| { b.spawn(theme::icon(icons.get(icon.glyph()), 2.1, theme::INK)); });
                     p.spawn((Node { position_type: PositionType::Absolute, left: Val::Rem(-5.0), width: Val::Rem(10.0), top: Val::Rem(PETAL / 2.0 - 0.45), justify_content: JustifyContent::Center, ..default() }, GlobalZIndex(46))).with_children(|l| {
                         l.spawn((Node { padding: UiRect::axes(Val::Rem(0.5), Val::Rem(0.12)), column_gap: Val::Rem(0.35), border_radius: BorderRadius::all(Val::Rem(0.6)), ..default() }, BackgroundColor(theme::INK))).with_children(|l| {
                             l.spawn(theme::text(format!("{}", i + 1), 0.75, color)); l.spawn(theme::text(icon.label(), 0.75, theme::PAPER));
@@ -111,7 +111,7 @@ fn arrive(mut fx: MessageReader<Fx>, mut reset: MessageReader<GameReset>, s: Res
     parts: Query<(&Mesh3d, &GlobalTransform), Without<Overlaid>>, vis: Query<(&Visibility, Has<WallMount>)>, mut mats: ResMut<Assets<StandardMaterial>>, mut commands: Commands) {
     let wipe = reset.read().count() > 0;
     let mut gone = vec![];
-    for Fx(e) in fx.read() {
+    for Fx(e, _) in fx.read() {
         match e {
             Effect::ChapterDone(_) => gone.extend(old.iter().map(|o| o.0).chain(&old_ghosts)),
             Effect::Ping { from, icon, pos, prop } => {

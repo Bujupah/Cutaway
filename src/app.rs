@@ -59,8 +59,6 @@ fn main() -> AppExit {
     }
     app.add_plugins((MeshPickingPlugin, settings::plugin, core::plugin, face::plugin, kit::plugin, rooms::plugin))
         .add_plugins((bridge::plugin, ui::plugin, audio::plugin, net::plugin, online::plugin, intro::plugin, victory::plugin));
-    #[cfg(target_os = "android")]
-    app.add_plugins(android_bridge::plugin);
     app.run()
 }
 

@@ -2,7 +2,7 @@
 
 **Two Eras. One Brain Cell.**
 
-A puff of soot goes up your chimney in 1924. Seventy years later, it’s a clue in your friend’s fireplace. Welcome to Cutaway, a cozy puzzle game for two people, or one person with a very good memory.
+A puff of soot goes up your chimney in 1924. Seventy years later, it’s a clue in your friend’s fireplace. Welcome to Cutaway, a cozy puzzle game for two to four people, or one person with a very good memory.
 
 [Visit the manor](https://bujupah.github.io/Cutaway/) · [Get the prerelease](https://github.com/Bujupah/Cutaway/releases/tag/v0.1.0) · [Report a bug](https://github.com/Bujupah/Cutaway/issues/new)
 
@@ -40,11 +40,11 @@ With a [free Personal Team](https://developer.apple.com/help/account/basics/abou
 
 Choose a name once. The little profile button beside Settings lets you change it later.
 
-- **With a friend**, choose **Online → Get a join code**. Send the code to your partner. Once you both ready up, one of you becomes the Curator in 1924 and the other becomes the Archivist in 1994.
-- **On your own**, choose **Local → Begin**. Swap between eras with **Tab** or the hourglass.
+- **With a friend**, choose **Online → Get a code** and share it. Up to three friends choose **Join** and type it in. Once everybody is ready, some of you become Curators in 1924 and the others Archivists in 1994.
+- **On your own**, choose **Local**, pick **The Tuesday Protocol** and press **Begin**. Swap between eras with **Tab** or the hourglass.
 - **Take your time.** Try relaxed mode for gentler timing. Solo games and games you host are saved on your device. Choose **Continue** when you come back.
 
-Explore the Study, Clocktower and Observatory. There are 14 puzzles, and the answers change between games. Watch for fresh ink on your shared blueprint and leave each other notes on the chalk squares.
+Explore the Study, Clocktower and Observatory. There are 14 puzzles, and the answers change between games. Five more cases are pinned up as [blueprints](docs/CASES.md). They’re locked until the ink dries. Watch for fresh ink on your shared blueprint and leave each other notes on the chalk squares.
 
 ## Controls
 

@@ -192,10 +192,10 @@ fn enter(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
         c.spawn((Ui::Bottom, bar(false)));
         c.spawn((Ui::Title, Node { position_type: PositionType::Absolute, left: px(0), right: px(0), top: percent(32), padding: UiRect::vertical(Val::Rem(1.4)), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Rem(0.3), border: UiRect::vertical(px(3)), ..default() },
             BorderColor::all(theme::BRASS), BackgroundColor(theme::CARD), Visibility::Hidden)).with_children(|c| {
-            c.spawn(Node { column_gap: Val::Rem(0.5), align_items: AlignItems::Center, ..default() }).with_children(|c| {
-                c.spawn(theme::text("CUT", 4.6, theme::BRASS)); c.spawn((Node { width: px(5), height: Val::Rem(4.4), ..default() }, BackgroundColor(theme::PAPER))); c.spawn(theme::text("AWAY", 4.6, Color::srgb(0.45, 0.85, 0.82)));
-            });
-            c.spawn(theme::text("Two Eras. One Brain Cell.", 1.5, theme::PAPER));
+            c.spawn((ImageNode::new(assets.load("ui/wordmark.png")), Node {
+                width: vw(46), max_width: px(490), aspect_ratio: Some(1600. / 440.), ..default()
+            }));
+            c.spawn(theme::heading("Two Eras. One Brain Cell.", 1.15, theme::PAPER));
         });
         let label = if crate::platform::TOUCH { "Skip".into() } else { format!("Skip  [{}]", key_name(&settings)) };
         c.spawn((crate::ui::safe_area::SafePad { extra: 10. }, Pickable::IGNORE,

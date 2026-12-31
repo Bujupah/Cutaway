@@ -24,10 +24,10 @@ pub(super) fn install(app: &mut App, shot: &Shot) {
         .add_systems(First, drive);
 }
 
-fn drive(mut running: ResMut<Reviewing>, mut review: ResMut<Review>, target: Option<Res<Target>>, window: Single<Entity, With<PrimaryWindow>>,
+fn drive(mut running: ResMut<Reviewing>, mut review: ResMut<Review>, target: Option<Res<Target>>, window: Single<(Entity, &Window), With<PrimaryWindow>>,
     settings: Res<Settings>, ov: Res<Overlay>, log: Res<ChatLog>, focus: Res<InputFocus>,
     fields: Query<(Entity, &EditableText, &UiGlobalTransform)>,
-    buttons: Query<(Entity, &ComputedNode, &UiGlobalTransform, Option<&Tip>, Option<&HudBtn>, Option<&Flag>, Option<&Slide>), With<Btn>>,
+    caps: Query<(&crate::ui::keyboard::Cap, &Name, &UiGlobalTransform, Option<&Children>)>, buttons: Query<(Entity, &ComputedNode, &UiGlobalTransform, Option<&Tip>, Option<&HudBtn>, Option<&Flag>, Option<&Slide>), With<Btn>>,
     children: Query<&Children>, texts: Query<&Text>, mut pointer: MessageWriter<PointerInput>,
     mut keys: MessageWriter<KeyboardInput>, mut intents: MessageWriter<Intent>) {
     let Some(target) = target else { return };
@@ -48,6 +48,12 @@ fn drive(mut running: ResMut<Reviewing>, mut review: ResMut<Review>, target: Opt
         matches.then_some(t.translation)
     });
     let actions: &[&str] = match review.route.as_str() {
+        "home" => &["?closed", "Local", "Back", "?closed", "Online", "Back", "?closed",
+            "Credits", "Back", "?closed"],
+        "home-keys" => &["?closed", "right", "confirm", "?join", "back", "?closed"],
+        // Needs CUTAWAY_KEYS=1: a mouse stands in for the finger.
+        "keys" => &["Online", "Join", "?keys", "key:G", "word:GOOSE", "key:V", "key:Erase", "key:V", "word:VALVE", "key:4", "key:2", "key:7", "?code", "key:Erase", "key:Hide keyboard", "?nokeys", "field", "?keys"],
+        "goose" => &["?closed", "goose", "goose", "goose", "goose", "goose", "?closed"],
         "first" => &["?first"],
         "register" => &["?first", "type:  ", "?blank", "type:Ada", "return", "?saved"],
         "restart" => &["?saved", "Profile", "?edit", "Cancel", "?saved"],
@@ -77,12 +83,26 @@ fn drive(mut running: ResMut<Reviewing>, mut review: ResMut<Review>, target: Opt
         "?edit" => assert_eq!(fields.single().unwrap().1.value().to_string(), "Ada"),
         "?settings" => assert_eq!(*ov, Overlay::Settings),
         "?closed" => assert!(label("Local").is_some() && *ov == Overlay::None),
+        "?join" => assert!(label("Join").is_some()),
+        "right" | "confirm" | "back" => {
+            let (key_code, logical_key) = match action {
+                "right" => (KeyCode::ArrowRight, Key::ArrowRight),
+                "confirm" => (KeyCode::Enter, Key::Enter),
+                _ => (KeyCode::Escape, Key::Escape),
+            };
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                keys.write(KeyboardInput { key_code, logical_key: logical_key.clone(), state, text: None, repeat: false, window: window.0 });
+            }
+        }
+        "?keys" => assert!(!caps.is_empty()),
+        "?nokeys" => assert!(caps.is_empty() && fields.single().unwrap().1.value().to_string() == "GOOSE-VALVE-42"),
+        "?code" => assert_eq!(fields.single().unwrap().1.value().to_string(), "GOOSE-VALVE-427"),
         "?muted" => assert_ne!(settings.muted, prior.muted),
         "?volume" => assert!((settings.master - 0.5).abs() < 0.06),
         "?hidden" => assert!(label("Show results").is_some() && label("Main menu").is_none()),
         "?shown" => assert!(label("Main menu").is_some() && label("Hide results").is_some()),
         "?sent" => {
-            assert_eq!(log.lines.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(),
+            assert_eq!(log.lines.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(),
                 ["Can you see the clock?", "I found the key.", "The clock is ready.", "Got it!"]);
             assert!(fields.single().unwrap().1.value().to_string().is_empty());
         }
@@ -95,12 +115,16 @@ fn drive(mut running: ResMut<Reviewing>, mut review: ResMut<Review>, target: Opt
                 let (key_code, logical_key) = if c == '\r' { (KeyCode::Enter, Key::Enter) }
                     else { (KeyCode::KeyX, Key::Character(c.to_string().into())) };
                 for state in [ButtonState::Pressed, ButtonState::Released] {
-                    keys.write(KeyboardInput { key_code, logical_key: logical_key.clone(), state, text: Some(c.to_string().into()), repeat: false, window: *window });
+                    keys.write(KeyboardInput { key_code, logical_key: logical_key.clone(), state, text: Some(c.to_string().into()), repeat: false, window: window.0 });
                 }
             }
         }
         _ => {
             let at = match action {
+                // Where the painting fills the window exactly, as at 844x390.
+                "goose" => vec2(0.8, 0.7) * window.1.size(),
+                a if a.starts_with("key:") => caps.iter().find(|c| c.1.as_str() == &a[4..]).unwrap_or_else(|| panic!("no {a}")).2.translation,
+                a if a.starts_with("word:") => caps.iter().find(|c| matches!(c.0, crate::ui::keyboard::Cap::Word(_)) && c.3.is_some_and(|k| k.iter().any(|k| texts.get(k).is_ok_and(|t| t.0 == a[5..])))).unwrap_or_else(|| panic!("no {a}")).2.translation,
                 "field" => fields.single().unwrap().2.translation,
                 "?chat" => label("Quick replies").unwrap(),
                 "Gameplay" => label("Gameplay").or_else(|| label("Play")).unwrap(),

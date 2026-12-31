@@ -7,6 +7,8 @@ use std::time::Duration;
 use crate::ui::safe_area::SafeArea;
 #[cfg(debug_assertions)]
 mod review;
+#[cfg(debug_assertions)]
+mod panels;
 #[derive(Resource, Default)] struct Reviewing(bool);
 
 #[derive(Resource, Clone, Debug)]
@@ -20,7 +22,7 @@ pub fn parse_args() -> Option<Shot> {
     let safe = get("--safe").map(|value| {
         let values: Vec<f32> = value.split(',').map(|n| n.parse().expect("invalid inset")).collect();
         let [left, top, right, bottom] = values.try_into().expect("use --safe left,top,right,bottom");
-        SafeArea { left, top, right, bottom }
+        SafeArea { left, top, right, bottom, ..default() }
     }).unwrap_or_default();
     Some(Shot { safe, text_scale: get("--text-scale").map(|s| s.parse().expect("invalid text scale")), out, chapter: match get("--chapter").as_deref() { Some("tower") => Chapter::Clocktower, Some("obs") => Chapter::Observatory, _ => Chapter::Study }, era: if get("--era").as_deref() == Some("b") { Era::Archivist } else { Era::Curator },
         steps: get("--steps").unwrap_or("0".into()), yaw: get("--yaw").and_then(|s| s.parse().ok()).unwrap_or(45.0), zoom: get("--zoom").and_then(|s| s.parse().ok()).unwrap_or(15.5),
@@ -29,7 +31,7 @@ pub fn parse_args() -> Option<Shot> {
 pub fn add_headless_plugins(app: &mut App, s: Shot) {
     app.init_resource::<Reviewing>();
     #[cfg(debug_assertions)]
-    review::install(app, &s);
+    { review::install(app, &s); panels::install(app, &s); }
     app.add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() }).disable::<WinitPlugin>())
         .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / 60.0)))
         .insert_resource(s).add_systems(PostStartup, setup).add_systems(Update, shoot.after(Flow::React));

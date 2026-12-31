@@ -187,7 +187,7 @@ fn front_door(mut n: Local<(u32, usize)>, (mut hold, mut told, mut typed): (Loca
         return;
     }
     let online = arg("--online");
-    let route: &[&str] = match online.as_deref() { None => &["Local", "Begin"], Some("host") => &["Online", "Get a join code", "Ready"], Some(_) => &["Online", "Join", "Ready"] };
+    let route: &[&str] = match online.as_deref() { None => &["Local", "The Tuesday Protocol", "Begin"], Some("host") => &["Online", "Get a code", "Ready"], Some(_) => &["Online", "Join", "Join", "Ready"] };
     if let crate::net::NetStatus::Failed(why) = &*status { println!("PLAYTEST FAILED: {why}"); exit.write(AppExit::error()); return; }
     if let (Some("host"), crate::net::NetStatus::Room { code }) = (online.as_deref(), &*status) && !*told { *told = true; println!("ROOM {code}"); }
     let Some(want) = route.get(n.1) else {
@@ -205,7 +205,7 @@ fn front_door(mut n: Local<(u32, usize)>, (mut hold, mut told, mut typed): (Loca
     };
     if *want == "Ready" && online.as_deref() == Some("host") && !matches!(*status, crate::net::NetStatus::Connected) { return; }
     // Type the code the way a player would: click into the field first.
-    if let (Some(code), "Join") = (&online, *want) && !*typed {
+    if let (Some(code), "Join") = (&online, *want) && n.1 == 2 && !*typed {
         let Some((e, t, _)) = fields.iter().next() else { return };
         if focus.get() != Some(e) { let at = t.translation; mouse.pos = Some(at); *hold = Some(at); send(at, PointerAction::Move { delta: Vec2::ONE }); send(at, PointerAction::Press(PointerButton::Primary)); return; }
         for c in code.chars() { for state in [ButtonState::Pressed, ButtonState::Released] { keys.write(KeyboardInput { key_code: KeyCode::KeyX, logical_key: Key::Character(c.to_string().into()), state, text: Some(c.to_string().into()), repeat: false, window: screen.1 }); } }

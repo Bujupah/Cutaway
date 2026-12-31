@@ -378,7 +378,7 @@ mod tests {
         app.world_mut().write_message(StartGame { game: crate::sim::Game::new(1), mode: Mode::Solo, era: Era::Curator, skip_intro: true });
         run(&mut app, 3.2);
         assert_eq!(theme(&app), Some(Theme::Study)); assert_eq!(app.world().resource::<Jukebox>().decks.len(), 1, "menu deck gone");
-        for (s, era) in [(Sfx::Clunk, None), (Sfx::Clunk, None), (Sfx::Steam, Some(Era::Archivist)), (Sfx::Tick, Some(Era::Curator))] { app.world_mut().write_message(Fx(Effect::Sfx { sfx: s, era })); }
+        for (s, era) in [(Sfx::Clunk, None), (Sfx::Clunk, None), (Sfx::Steam, Some(Era::Archivist)), (Sfx::Tick, Some(Era::Curator))] { app.world_mut().write_message(Fx(Effect::Sfx { sfx: s, era }, None)); }
         app.world_mut().write_message(PlaySfx(Sfx::Honk));
         app.update(); app.update();
         let shots = |a: &mut App| { let mut q = a.world_mut().query::<(&OneShot, &AudioSink)>(); q.iter(a.world()).count() };
