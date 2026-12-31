@@ -74,7 +74,8 @@ nav a:hover, footer a:not(.brand):hover {text-decoration: underline 2px; text-un
   position: relative;
   height: 52vw;
   overflow: hidden;
-  background: #92d5fe;
+  background: #92d5fe padding-box;
+  border-bottom: 2px solid var(--paper);
   isolation: isolate;
 }
 .landscape {
@@ -145,6 +146,20 @@ h2 svg:last-child {transform: scaleX(-1)}
 .switch button {flex: 1; min-height: 44px; border-radius: 999px; padding-inline: 1.2em; font-weight: 950; line-height: 1.1}
 .switch button[aria-pressed="true"] {background: var(--ink); color: var(--paper)}
 .switch button[aria-pressed="false"]:hover {background: #fff0be}
+#cases {margin: auto; text-align: center; max-width: 72rem; padding: clamp(1rem, 2vw, 2.5rem) max(1.4rem, env(safe-area-inset-right)) clamp(2rem, 4vw, 4.5rem) max(1.4rem, env(safe-area-inset-left))}
+#cases > p {font-size: clamp(1.05rem, 1.4vw, 1.3rem); margin: 1em auto 2rem; max-width: 37em; text-wrap: balance}
+#cases ul {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; list-style: none; margin: 0; padding: 0; text-align: left}
+#cases li {display: flex; flex-direction: column; overflow: hidden; background: white; border: 3px solid; border-radius: 1.5rem; box-shadow: 0 5px var(--ink)}
+#cases img {display: block; width: 100%; height: auto; border-bottom: 3px solid}
+#cases li div {padding: 0 1.15rem 1.2rem}
+#cases h3 {font-size: 1.35rem}
+#cases li p {line-height: 1.4; text-wrap: pretty}
+#cases .facts {font-size: .95rem; font-weight: 900; margin: .35em 0 .5em}
+.tag {
+  display: flex; width: fit-content; min-height: 2.1em; align-items: center; gap: .35em; margin: 1rem 0 .65rem; padding: .38em .85em;
+  background: #cdeafb; border: 2px solid; border-radius: 999px; font-size: .88rem; font-weight: 950; line-height: 1.2;
+}
+.open .tag {background: var(--gold)}
 #faq {max-width: 48rem; text-align: left; padding-top: 1.7rem}
 #faq h2 {margin-bottom: .75em}
 details {border-bottom: 2px dashed #decfa9}
@@ -234,6 +249,12 @@ dialog .button {font-size: 1.05rem}
   .round {border-width: 2px; width: 44px; height: 44px}
   footer {gap: .75rem; font-size: .91rem}
   footer .brand {font-size: 1.15rem}
+}
+@media (max-width: 900px) {
+  #cases ul {grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.1rem}
+}
+@media (max-width: 559px) {
+  #cases ul {grid-template-columns: 1fr}
 }
 @media (max-width: 660px) {
   #menu {display: inline-flex; margin-left: .65rem}

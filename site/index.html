@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#91d3fc">
   <title>Cutaway · Two Eras. One Brain Cell.</title>
-  <meta name="description" content="A cozy co-op puzzle game in one manor, 70 years apart. Trade clues between 1924 and 1994 with a friend or explore both eras solo.">
+  <meta name="description" content="A cozy co-op puzzle game in one manor, 70 years apart. Trade clues between 1924 and 1994 with up to three friends, or explore both eras solo.">
   <link rel="icon" href="art/goose.svg">
   <link rel="preload" href="fonts/caprasimo.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="art/manor.webp" as="image">
@@ -18,6 +18,7 @@
       <path d="M9 5h6q5-1 6 5l1 6c.5 4-3 5-5 2l-2-2H9l-2 2c-2 3-5.5 2-5-2l1-6q1-6 6-5ZM6 11h4M8 9v4M15 12h.1M18 10h.1"/>
     </symbol>
     <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 15v5h18v-5"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><path d="M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4"/></symbol>
     <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></symbol>
     <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
     <symbol id="spark" viewBox="0 0 32 40"><path d="M16 2Q18 17 30 20 18 23 16 38 14 23 2 20 14 17 16 2Z" fill="#ffd165" stroke-width="2.5"/></symbol>
@@ -32,6 +33,7 @@
     <nav aria-label="Main" id="nav">
       <a href="#about">About</a>
       <a href="#gallery">Gallery</a>
+      <a href="#cases">Cases</a>
       <a href="#faq">FAQ</a>
     </nav>
     <a class="github" href="https://github.com/Bujupah/Cutaway">
@@ -58,7 +60,7 @@
           <svg class="spark" aria-hidden="true"><use href="#spark"/></svg>
         </h1>
         <p class="tagline">Two Eras. One Brain Cell.</p>
-        <p class="pitch">A cozy co-op puzzle game set in the same manor, 70 years apart.</p>
+        <p class="pitch">A cozy puzzle game for one to four players, set in the same manor, 70 years apart.</p>
         <div class="actions">
           <button class="button primary" id="get" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#gamepad"/></svg>Get the game</button>
           <button class="button" id="guide" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#book"/></svg>How to play</button>
@@ -71,7 +73,7 @@
 
     <section id="about">
       <h2><svg aria-hidden="true"><use href="#sprig"/></svg>One manor, two eras<svg aria-hidden="true"><use href="#sprig"/></svg></h2>
-      <p>You're in 1924. Your friend is in 1994. A puff of soot up your chimney leaves a clue in theirs. Compare notes, pass messages, and solve 14 puzzles together.</p>
+      <p>You’re in 1924. Your friend is in 1994. A puff of soot up your chimney leaves a clue in theirs. Compare notes, pass messages, and solve 14 puzzles together. Bring one friend, or three.</p>
       <div id="gallery" role="region" aria-label="Game screenshots">
         <div class="frame">
           <img id="scene" src="art/study-a.webp" width="1200" height="800" loading="lazy" alt="The Study in 1924">
@@ -87,16 +89,79 @@
         </div>
       </div>
     </section>
+    <section id="cases">
+      <h2><svg aria-hidden="true"><use href="#sprig"/></svg>Pick a case<svg aria-hidden="true"><use href="#sprig"/></svg></h2>
+      <p>The manor’s case is open. Five more are pinned up as blueprints. They’re locked until the ink dries.</p>
+      <ul>
+        <li class="open">
+          <img src="art/case-tuesday.webp" width="640" height="420" loading="lazy" alt="A storybook manor with a clock tower and a clockwork goose">
+          <div>
+            <span class="tag">Play it now</span>
+            <h3>The Tuesday Protocol</h3>
+            <p class="facts">1924 &amp; 1994 · 2–4 online, or solo</p>
+            <p>The manor has locked itself until its staff learn to communicate. The goose was not consulted.</p>
+          </div>
+        </li>
+        <li>
+          <img src="art/case-sleeper.webp" width="640" height="420" loading="lazy" alt="Blueprint of a night train with a pigeon on the roof">
+          <div>
+            <span class="tag"><svg aria-hidden="true"><use href="#lock"/></svg>Still a blueprint</span>
+            <h3>The Midnight Sleeper</h3>
+            <p class="facts">1931 &amp; 2001 · 2–3 players</p>
+            <p>Shunt a carriage in 1931 and the train in 2001 has always been that way round.</p>
+          </div>
+        </li>
+        <li>
+          <img src="art/case-gull-rock.webp" width="640" height="420" loading="lazy" alt="Blueprint of a lighthouse">
+          <div>
+            <span class="tag"><svg aria-hidden="true"><use href="#lock"/></svg>Still a blueprint</span>
+            <h3>Low Tide at Gull Rock</h3>
+            <p class="facts">1908 &amp; 1978 · 2–4 players</p>
+            <p>The tide runs opposite ways in each era. When yours is out, theirs is in.</p>
+          </div>
+        </li>
+        <li>
+          <img src="art/case-pigeon.webp" width="640" height="420" loading="lazy" alt="Blueprint of a hotel">
+          <div>
+            <span class="tag"><svg aria-hidden="true"><use href="#lock"/></svg>Still a blueprint</span>
+            <h3>The Grand Pigeon Hotel</h3>
+            <p class="facts">1955 &amp; 2025 · 3–4 players</p>
+            <p>One lift serves both eras. Someone has to ride it, and someone has to hold the door.</p>
+          </div>
+        </li>
+        <li>
+          <img src="art/case-carousel.webp" width="640" height="420" loading="lazy" alt="Blueprint of a carousel">
+          <div>
+            <span class="tag"><svg aria-hidden="true"><use href="#lock"/></svg>Still a blueprint</span>
+            <h3>The Carousel Never Closed</h3>
+            <p class="facts">1938 &amp; 2008 · 2–4 players</p>
+            <p>The mirrors show the other era. Stand in the right place and point.</p>
+          </div>
+        </li>
+        <li>
+          <img src="art/case-marmalade.webp" width="640" height="420" loading="lazy" alt="Blueprint of a moon base">
+          <div>
+            <span class="tag"><svg aria-hidden="true"><use href="#lock"/></svg>Still a blueprint</span>
+            <h3>Moonbase Marmalade</h3>
+            <p class="facts">1969 &amp; 2039 · 3–4 players</p>
+            <p>Every message takes four seconds to arrive. Speak early, or in advance.</p>
+          </div>
+        </li>
+      </ul>
+    </section>
     <section id="faq">
       <h2><svg aria-hidden="true"><use href="#sprig"/></svg>Good to know<svg aria-hidden="true"><use href="#sprig"/></svg></h2>
       <details><summary>Can I play by myself?</summary>
         <p>Yes! Choose Local and you’ll get both sets of clues. Jump between eras with Tab or the hourglass in the corner. The puzzles are the same either way.</p>
       </details>
-      <details><summary>How do I invite a friend?</summary>
-        <p>Choose Online, then Get a code. Share it with up to three friends. They choose Join and type it in on their own devices. When everyone’s ready, the countdown starts.</p>
+      <details><summary>How many can play together?</summary>
+        <p>Up to four online. Some of you take 1924 and the rest take 1994. If you share an era, you share its inventory and journal too. Hosting over Wi-Fi is for two.</p>
+      </details>
+      <details><summary>How do I invite my friends?</summary>
+        <p>Choose Online, then Get a code. Share it with up to three friends. They choose Join and type it in on their own devices. When everyone’s ready, the countdown starts. You’ll all need v0.2.0, because older versions can’t join.</p>
       </details>
       <details><summary>What can I play on?</summary>
-        <p><a href="https://github.com/Bujupah/Cutaway/releases/tag/v0.2.0">Download v0.2.0</a> for Windows, macOS, Linux, Android, or iOS. Phones play in landscape. On iPhone and iPad, you’ll need a Mac with Xcode to sign and install the game.</p>
+        <p><a href="https://github.com/Bujupah/Cutaway/releases/tag/v0.2.0">Download v0.2.0</a> for Windows, macOS, Linux, Android, or iOS. Phones play in landscape, with a keyboard made for the game. On iPhone and iPad, you’ll need a Mac with Xcode to sign and install the game.</p>
       </details>
       <details><summary>Will the game remember my progress?</summary>
         <p>Solo games and games you host are saved on your device. Come back to the same device and choose Continue from the main menu.</p>
@@ -175,7 +240,7 @@
     <div class="guide-body">
       <div>
         <h3>Pick a mode</h3>
-        <p>Choose <strong>Online</strong> to share a join code with a friend. Solo? Pick <strong>Local</strong> and swap eras with Tab or the hourglass.</p>
+        <p>Choose <strong>Online</strong>, then <strong>Get a code</strong> to invite up to three friends, or <strong>Join</strong> to use theirs. Solo? Pick <strong>Local</strong> and swap eras with Tab or the hourglass.</p>
         <h3>Compare clues</h3>
         <p>Your clue might open a lock in the other room. Trade notes in chat and watch for new ink on the shared blueprint.</p>
       </div>
