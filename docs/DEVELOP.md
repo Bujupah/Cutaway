@@ -8,7 +8,7 @@ To reproduce the prerelease, use the tagged source. This includes the Android bu
 scripts and the prebuilt iOS signing kit generator.
 
 ```sh
-git clone --branch v0.1.0 https://github.com/Bujupah/Cutaway.git
+git clone --branch v0.2.0 https://github.com/Bujupah/Cutaway.git
 cd Cutaway
 cargo run --locked
 ```
@@ -87,7 +87,7 @@ rustflags = ["-C", "link-arg=-fuse-ld=lld"]
 linker = "rust-lld.exe"
 ```
 
-For v0.1.0, macOS and Windows used `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4`.
+For v0.1.0 and v0.2.0, macOS and Windows used `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4`.
 Linux used `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, `CARGO_PROFILE_RELEASE_LTO=false`
 and `CARGO_PROFILE_RELEASE_OPT_LEVEL=2` with a Debian 12 sysroot.
 

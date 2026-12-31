@@ -18,6 +18,8 @@ JAR = SDK / "platforms/android-36/android.jar"
 TARGET = "aarch64-linux-android"
 MIN_API = 28
 VERSION = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+# Android only installs an update over a lower or equal number: 0.2.0 is 200.
+VERSION_CODE = sum(int(n) * w for n, w in zip(VERSION.split("."), (10000, 100, 1)))
 APP = ROOT / "packaging/android"
 APK = ROOT / f"releases/Cutaway-{VERSION}-Android-arm64-debug.apk"
 
@@ -50,7 +52,7 @@ def package_resources(work):
     run(TOOLS / "aapt2", "compile", "--dir", work / "res", "-o", work / "res.zip")
     run(TOOLS / "aapt2", "link", "-I", JAR, "--manifest", APP / "AndroidManifest.xml",
         "--min-sdk-version", str(MIN_API), "--target-sdk-version", "36",
-        "--version-code", "1", "--version-name", VERSION, "-A", ROOT / "assets",
+        "--version-code", str(VERSION_CODE), "--version-name", VERSION, "-A", ROOT / "assets",
         "-o", work / "base.apk", work / "res.zip")
     classes = work / "classes"
     classes.mkdir()

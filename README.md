@@ -4,7 +4,7 @@
 
 A puff of soot goes up your chimney in 1924. Seventy years later, it’s a clue in your friend’s fireplace. Welcome to Cutaway, a cozy puzzle game for two to four people, or one person with a very good memory.
 
-[Visit the manor](https://bujupah.github.io/Cutaway/) · [Get the prerelease](https://github.com/Bujupah/Cutaway/releases/tag/v0.1.0) · [Report a bug](https://github.com/Bujupah/Cutaway/issues/new)
+[Visit the manor](https://bujupah.github.io/Cutaway/) · [Get the prerelease](https://github.com/Bujupah/Cutaway/releases/tag/v0.2.0) · [Report a bug](https://github.com/Bujupah/Cutaway/issues/new)
 
 | The Study in 1924 | The Study in 1994 |
 |:---:|:---:|
@@ -12,17 +12,17 @@ A puff of soot goes up your chimney in 1924. Seventy years later, it’s a clue 
 
 ## Pick your download
 
-**v0.1.0 is a prerelease.** Expect a few loose floorboards. If something goes wrong, tell us your device, what you tried, and what happened.
+**v0.2.0 is a prerelease.** Expect a few loose floorboards. If something goes wrong, tell us your device, what you tried, and what happened.
 
 | Platform | Download | Getting started |
 |---|---|---|
-| Windows | [x64 ZIP](https://github.com/Bujupah/Cutaway/releases/download/v0.1.0/Cutaway-0.1.0-Windows-x64.zip) | Extract the whole folder and open `Cutaway.exe`. The app is unsigned. |
-| macOS | [Universal ZIP](https://github.com/Bujupah/Cutaway/releases/download/v0.1.0/Cutaway-0.1.0-macOS-universal.zip) | Unzip and move Cutaway to Applications. Works on Apple silicon and Intel. [Opening on Mac](#opening-on-mac) |
-| Linux | [x86-64 tar.gz](https://github.com/Bujupah/Cutaway/releases/download/v0.1.0/Cutaway-0.1.0-Linux-x86_64.tar.gz) | Extract the archive, open the Cutaway folder and run `./Cutaway`. |
-| Android 9+ | [ARM64 test APK](https://github.com/Bujupah/Cutaway/releases/download/v0.1.0/Cutaway-0.1.0-Android-arm64-debug.apk) | Open the debug-signed APK on your device to install. Play in landscape. |
-| iOS & iPadOS 16+ | [Xcode kit](https://github.com/Bujupah/Cutaway/releases/download/v0.1.0/Cutaway-0.1.0-iOS-Xcode.zip) | You’ll need a Mac with Xcode. [How to install](#installing-on-iphone-or-ipad) |
+| Windows | [x64 ZIP](https://github.com/Bujupah/Cutaway/releases/download/v0.2.0/Cutaway-0.2.0-Windows-x64.zip) | Extract the whole folder and open `Cutaway.exe`. The app is unsigned. |
+| macOS | [Universal ZIP](https://github.com/Bujupah/Cutaway/releases/download/v0.2.0/Cutaway-0.2.0-macOS-universal.zip) | Unzip and move Cutaway to Applications. Works on Apple silicon and Intel. [Opening on Mac](#opening-on-mac) |
+| Linux | [x86-64 tar.gz](https://github.com/Bujupah/Cutaway/releases/download/v0.2.0/Cutaway-0.2.0-Linux-x86_64.tar.gz) | Extract the archive, open the Cutaway folder and run `./Cutaway`. |
+| Android 9+ | [ARM64 test APK](https://github.com/Bujupah/Cutaway/releases/download/v0.2.0/Cutaway-0.2.0-Android-arm64-debug.apk) | Open the debug-signed APK on your device to install. Play in landscape. |
+| iOS & iPadOS 16+ | [Xcode kit](https://github.com/Bujupah/Cutaway/releases/download/v0.2.0/Cutaway-0.2.0-iOS-Xcode.zip) | You’ll need a Mac with Xcode. [How to install](#installing-on-iphone-or-ipad) |
 
-Keep the `assets` folder next to the game on Windows and Linux. You’ll find checksums and the raw unsigned IPA on the [release page](https://github.com/Bujupah/Cutaway/releases/tag/v0.1.0).
+Keep the `assets` folder next to the game on Windows and Linux. You’ll find checksums and the raw unsigned IPA on the [release page](https://github.com/Bujupah/Cutaway/releases/tag/v0.2.0).
 
 ### Opening on Mac
 

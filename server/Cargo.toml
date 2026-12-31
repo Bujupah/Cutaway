@@ -1,6 +1,6 @@
 [package]
 name = "cutaway-server"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Cutaway's online game server: join codes over WebSocket, games in memory."
 
