@@ -69,7 +69,8 @@ function showRoom(delta = 0) {
   room = (room + delta + rooms.length) % rooms.length;
   const { file, name } = rooms[room];
   scene.alt = name + (era ? ' in 1994' : ' in 1924');
-  scene.src = 'art/' + file + (era ? '-b.webp' : '-a.webp');
+  // Change the version here and in index.html with the pictures, or browsers mix old and new files.
+  scene.src = 'art/' + file + (era ? '-b' : '-a') + '.webp?v=0.2.0';
   document.querySelector('.caption h3').textContent = name;
 }
 
